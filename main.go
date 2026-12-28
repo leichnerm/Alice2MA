@@ -1,7 +1,6 @@
 package main
 
 import (
-	"crypto/subtle"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -11,7 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"slices"
-
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -19,6 +18,9 @@ import (
 
 //go:embed index.html
 var page []byte
+
+//go:embed assets/logo.png
+var logo []byte
 
 const dir = "/data/alice2ma"
 
@@ -60,13 +62,21 @@ func discover() {
 		time.Sleep(30 * time.Second)
 	}
 }
-func serve(password string) http.HandlerFunc {
+func serve(access *panelAccess) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'")
-		user, p, ok := r.BasicAuth()
-		if !ok || user != "alice2ma" || subtle.ConstantTimeCompare([]byte(p), []byte(password)) != 1 {
+		if r.Method == "GET" && r.URL.Path == "/health" && strings.HasPrefix(r.RemoteAddr, "127.0.0.1:") {
+			if state().Quiet {
+				w.Header().Set("X-Alice2MA-Quiet", "1")
+			}
+			w.Header().Set("X-Alice2MA", "ready")
+			w.WriteHeader(204)
+			return
+		}
+		login, open, ok := access.allow(r)
+		if !ok {
 			w.Header().Set("WWW-Authenticate", `Basic realm="Alice2MA"`)
 			http.Error(w, "Войдите в панель", 401)
 			return
@@ -77,7 +87,17 @@ func serve(password string) http.HandlerFunc {
 			w.Write(page)
 		case "GET /status":
 			w.Header().Set("Content-Type", "application/json")
-			json.NewEncoder(w).Encode(state())
+			json.NewEncoder(w).Encode(struct {
+				Status
+				Login string
+				Open  bool
+			}{state(), login, open})
+		case "GET /logo.png":
+			w.Header().Set("Content-Type", "image/png")
+			w.Header().Set("Cache-Control", "private, max-age=86400")
+			w.Write(logo)
+		case "POST /access":
+			access.update(w, r)
 		case "POST /config", "POST /probe":
 			configure(w, r)
 		default:
@@ -317,6 +337,24 @@ func outputLoop(group string) {
 	}
 }
 func main() {
+	if len(os.Args) == 3 && os.Args[1] == "setup-access" {
+		if err := setupAccess(os.Args[2]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if len(os.Args) == 4 && os.Args[1] == "setup-stage" {
+		if err := stageInstall(os.Args[2], os.Args[3]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if len(os.Args) == 5 && os.Args[1] == "setup-check" {
+		if err := checkPanel(os.Args[2], os.Args[3], os.Args[4]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	raw, readErr := os.ReadFile(quasarPath)
 	f, quiet, compatErr := inspect(raw)
 	if len(os.Args) == 2 {
@@ -355,8 +393,9 @@ func main() {
 		}
 		return
 	}
-	if len(password) < 16 {
-		log.Fatal("password missing")
+	access, err := loadAccess(password)
+	if err != nil {
+		log.Fatal(err)
 	}
 	go discover()
 	go observe()
@@ -375,6 +414,6 @@ func main() {
 		os.Exit(0)
 	}()
 	go volumeLoop()
-	srv := http.Server{Addr: ":8077", Handler: serve(password), ReadHeaderTimeout: 4 * time.Second, ReadTimeout: 8 * time.Second, WriteTimeout: 65 * time.Second}
+	srv := http.Server{Addr: ":8077", Handler: serve(access), ReadHeaderTimeout: 4 * time.Second, ReadTimeout: 8 * time.Second, WriteTimeout: 65 * time.Second}
 	log.Fatal(srv.ListenAndServe())
 }

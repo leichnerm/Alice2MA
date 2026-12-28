@@ -160,7 +160,8 @@ func initPanel() string {
 		panic(err)
 	}
 	path := root + "/password"
-	if _, e := os.Stat(path); os.IsNotExist(e) {
+	_, accessErr := os.Stat(root + "/access.json")
+	if _, e := os.Stat(path); os.IsNotExist(e) && os.IsNotExist(accessErr) {
 		if err := os.WriteFile(path, []byte(rand.Text()), 0600); err != nil {
 			panic(err)
 		}

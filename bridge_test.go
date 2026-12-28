@@ -57,7 +57,7 @@ func TestWeb(t *testing.T) {
 		if tc.auth {
 			r.SetBasicAuth("alice2ma", "test")
 		}
-		serve("test")(w, r)
+		serve(initialAccess("test"))(w, r)
 		if w.Code != tc.want {
 			t.Fatal(w.Code)
 		}

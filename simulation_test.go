@@ -59,7 +59,7 @@ func TestQueueOwnership(t *testing.T) {
 	}
 }
 func TestPanel(t *testing.T) {
-	h := serve("test")
+	h := serve(initialAccess("test"))
 	for _, path := range []string{"/", "/status"} {
 		req := httptest.NewRequest("GET", path, nil)
 		req.SetBasicAuth("alice2ma", "test")

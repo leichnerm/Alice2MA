@@ -67,7 +67,7 @@ func TestFirstRun(t *testing.T) {
 	req.SetBasicAuth("alice2ma", password)
 	req.Header.Set("X-Alice2MA", "1")
 	w := httptest.NewRecorder()
-	serve(password)(w, req)
+	serve(initialAccess(password))(w, req)
 	if w.Code != 400 || strings.Contains(w.Body.String(), "old-secret") {
 		t.Fatal("token reused")
 	}

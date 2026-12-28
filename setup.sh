@@ -1,0 +1,181 @@
+#!/bin/sh
+# Run on a prepared station. Keep the final invocation last for curl | sh.
+install_alice2ma() (
+    set -eu
+    umask 077
+    mode=${1:-default}
+    case "$mode" in default|--ask|--open) ;; *) echo 'Используйте --ask или --open' >&2; exit 1;; esac
+    version=0.4.1
+    base=https://github.com/leichnerm/Alice2MA/releases/download/v$version
+    yam=/data/yam/bin/yam-run
+    plugins=/data/yam/share/luna/plugins
+    name=alice2ma.bridge
+    plugin=$plugins/$name
+    bridge=$plugin/bin/bridge
+    data=/data/alice2ma
+    init=/etc/init.d
+    hook=$init/S96alice2ma
+    cfg=/system/vendor/quasar/quasar.cfg
+    api=http://127.0.0.1:8099/api/plugins
+    fail() { echo "Alice2MA: $*" >&2; exit 1; }
+    post() { curl -fsS --noproxy '*' --max-time 15 -X POST "$api/$1" >/dev/null; }
+    fetch() { curl -fLsS --proto '=https' --proto-redir '=https' --retry 2 --connect-timeout 12 --max-time 150 "$base/$1" -o "$tmp/$1"; }
+    [ "$(id -u)" = 0 ] || fail 'Запустите на Станции от root.'
+    [ -x "$yam" ] && [ -x /data/yam/bin/luna ] || fail 'Сначала установите YAM и Luna с поддержкой бинарных плагинов.'
+    [ -f "$cfg" ] && [ -x "$init/rcS" ] || fail 'Неизвестный загрузчик или путь Quasar.'
+    [ -x "$init/S97quasar" ] || [ -x "$init/S98quasar" ] || [ -x "$init/S99quasar" ] || fail 'Не подтверждён порядок запуска Quasar.'
+    curl -fsS --noproxy '*' --max-time 5 "$api" >/dev/null || fail 'Локальный API Luna недоступен.'
+    list=$("$yam" list)
+    platform=$(echo "$list" | awk '$1=="yam/luna"{print $3}')
+    case "$platform" in ''|*[!a-zA-Z0-9_-]*) fail 'Не определён профиль Luna.';; esac
+    current=$(echo "$list" | awk '$1=="alice2ma/bridge"{print $2}')
+    if [ "$current" = "$version" ] && [ -x "$hook" ] && [ -x "$bridge" ]; then
+        "$bridge" setup-check "$data" alice2ma after
+        echo "Alice2MA $version уже работает."
+        exit 0
+    fi
+    [ -z "$current" ] || fail "Уже установлен пакет $current. Автоматическая замена пакета с тем же именем не поддерживается."
+    [ ! -e "$hook.new" ] && [ ! -e "$hook" ] && [ ! -e "$data" ] || fail 'Найдены данные другой установки. Перезапись отменена.'
+    old=
+    for manifest in "$plugins"/*/plugin.toml; do
+        [ -f "$manifest" ] || continue
+        grep -q '^name = "Alice2MA"$' "$manifest" || continue
+        [ -z "$old" ] || fail 'Найдено несколько установок.'
+        grep -Eq '^version = "0\.[23]\.[0-9]+"$' "$manifest" || fail 'Неизвестная версия плагина.'
+        folder=${manifest%/*}
+        old=${folder##*/}
+        case "$old" in ''|*[!a-z0-9.]*|.*|*..*) fail 'Неизвестный идентификатор.';; esac
+        legacy=$(echo "$old" | tr . -)
+        source=/data/$legacy
+        oldhook=$init/S96$legacy
+        [ -f "$source/password" ] && [ -f "$source/config.json" ] && [ -f "$oldhook" ] || fail 'Предыдущая установка неполна.'
+        [ ! -e "$init/.$legacy.disabled" ] || fail 'Обнаружена старая копия загрузчика.'
+    done
+    if [ "$mode" = --ask ]; then
+        login=alice2ma
+        printf 'Логин панели: ' >/dev/tty
+        IFS= read -r login </dev/tty
+        trap 'stty echo </dev/tty; exit 1' INT TERM HUP EXIT
+        stty -echo </dev/tty
+        printf 'Пароль (от 10 символов): ' >/dev/tty
+        IFS= read -r secret </dev/tty
+        printf '\nПовторите пароль: ' >/dev/tty
+        IFS= read -r again </dev/tty
+        stty echo </dev/tty
+        trap - INT TERM HUP EXIT
+        printf '\n'
+        [ "$secret" = "$again" ] || fail 'Пароли не совпадают.'
+        unset again
+    fi
+    mkdir /tmp/alice2ma-setup.lock || fail 'Установка уже запущена.'
+    tmp=$(mktemp -d /tmp/alice2ma.XXXXXX) || { rmdir /tmp/alice2ma-setup.lock; exit 1; }
+    installed=0 stopped=0 created=0 mounted=0 bound=0 writable=0 replaced=0 started=0 committed=0
+    rootmode=$(awk '$2=="/"{print $4;exit}' /proc/mounts)
+    write_root() {
+        case "$rootmode" in
+            ro,*) mount -o remount,rw / || return 1; writable=1;;
+            rw,*) ;;
+            *) return 1;;
+        esac
+    }
+    close_root() {
+        if [ "$writable" = 1 ]; then mount -o remount,ro / || return 1; writable=0; fi
+    }
+    cleanup() {
+        code=$?
+        trap - EXIT INT TERM HUP
+        set +e
+        if [ "$committed" = 0 ]; then
+            echo 'Установка не завершена. Отменяю изменения.' >&2
+            if [ "$started" = 1 ]; then post "$name/service/disable"; fi
+            if [ "$bound" = 1 ]; then umount "$cfg" || echo 'Проверьте монтирование Quasar.' >&2; fi
+            if [ "$replaced" = 1 ] && write_root; then
+                rm -f "$hook" "$hook.new"
+                if [ -n "$old" ] && [ -f "$init/.$legacy.disabled" ]; then mv "$init/.$legacy.disabled" "$oldhook"; fi
+            fi
+            if [ "$installed" = 1 ]; then "$yam" remove alice2ma/bridge; post rescan; fi
+            if [ "$created" = 1 ]; then mv "$data" "$data.failed.$$"; fi
+            if [ "$stopped" = 1 ]; then post "$old/service/enable" || echo 'Проверьте прежний сервис в Luna.' >&2; fi
+        fi
+        close_root || echo 'Проверьте режим монтирования /.' >&2
+        if [ "$mounted" = 1 ]; then umount "$tmp/stock"; fi
+        # Never recursively remove a directory containing a bind mount.
+        rmdir "$tmp/stock" 2>/dev/null
+        rm -f "$tmp"/*.yampkg "$tmp/SHA256SUMS" "$tmp/quiet.cfg" "$tmp/live" "$tmp/check.log"
+        rmdir "$tmp" /tmp/alice2ma-setup.lock
+        exit "$code"
+    }
+    trap cleanup EXIT
+    trap 'exit 1' INT TERM HUP
+    file=Alice2MA-$platform.yampkg
+    echo "Alice2MA $version · $platform"
+    fetch SHA256SUMS
+    manifest_hash=$(sha256sum "$tmp/SHA256SUMS")
+    [ "${manifest_hash%% *}" = "f163f68dbcb911ee2fa167357f8517271e3a235531d5a439623a38a3ee8f9935" ] || fail 'Не совпала контрольная сумма списка пакетов.'
+    expected=$(awk -v file="$file" '$2==file{print $1}' "$tmp/SHA256SUMS")
+    [ "${#expected}" = 64 ] || fail 'Нет пакета для этого профиля.'
+    fetch "$file"
+    actual=$(sha256sum "$tmp/$file")
+    [ "${actual%% *}" = "$expected" ] || fail 'Контрольная сумма пакета не совпала.'
+    mkdir "$tmp/stock"
+    mount -o bind /system/vendor/quasar "$tmp/stock"
+    mounted=1
+    "$yam" install -y "$tmp/$file"
+    installed=1
+    "$bridge" setup-stage "$tmp" "$old"
+    umount "$tmp/stock"
+    mounted=0
+    if [ -n "$old" ]; then
+        "$bridge" setup-check "$source" "${old%%.*}" before
+        echo 'Переношу настройки и пароль. Исходные данные сохраняются.'
+        stopped=1
+        post "$old/service/disable"
+    elif [ -f "$tmp/live" ]; then
+        fail 'Найдена активная подмена Quasar без прежнего сервиса.'
+    fi
+    mkdir "$data"
+    created=1
+    if [ -n "$old" ]; then
+        cp "$source/config.json" "$source/password" "$data/"
+        chmod 600 "$data/config.json" "$data/password"
+        cmp "$source/config.json" "$data/config.json"
+        cmp "$source/password" "$data/password"
+    fi
+    case "$mode" in
+        --ask) printf '%s\n%s\n' "$login" "$secret" | "$bridge" setup-access custom; unset secret;;
+        --open) "$bridge" setup-access open;;
+    esac
+    cp "$tmp/quiet.cfg" "$data/quiet.cfg"
+    write_root
+    replaced=1
+    cp "$plugin/S96alice2ma" "$hook.new"
+    chmod 755 "$hook.new"
+    if [ -n "$old" ]; then mv "$oldhook" "$init/.$legacy.disabled"; fi
+    mv "$hook.new" "$hook"
+    close_root
+    phase=after
+    if [ -f "$tmp/live" ]; then
+        mount -o bind "$data/quiet.cfg" "$cfg"
+        bound=1
+        phase=live
+    fi
+    post rescan
+    started=1
+    post "$name/service/enable"
+    tries=0
+    until "$bridge" setup-check "$data" alice2ma "$phase" 2>"$tmp/check.log"; do
+        tries=$((tries+1))
+        if [ "$tries" -ge 12 ]; then cat "$tmp/check.log" >&2; fail 'Ошибка запуска панели.'; fi
+        sleep 1
+    done
+    committed=1
+    echo "Alice2MA $version · http://<адрес-станции>:8077"
+    case "$mode" in
+        --ask) echo "Логин: $login";;
+        --open) echo 'Доступ без пароля. Используйте только в доверенной сети.';;
+        *) echo 'Логин: alice2ma'
+           if [ -z "$old" ]; then echo "Пароль доступен локально: cat $data/password"; else echo 'Пароль сохранён.'; fi;;
+    esac
+    if [ "$bound" = 0 ]; then echo 'Завершите настройку в панели, включите передачу и перезагрузите Станцию.'; fi
+)
+install_alice2ma "$@"

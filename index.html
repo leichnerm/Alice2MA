@@ -13,7 +13,14 @@ header,.row,.actions,nav,.line,footer{display:flex;align-items:center;gap:12px}
 header,.row,.actions{justify-content:space-between}
 header{margin-bottom:24px}
 strong{font-size:21px;letter-spacing:-.4px}
-svg{vertical-align:middle;color:var(--signal);margin-right:8px}
+strong{display:flex;align-items:center;gap:6px;white-space:nowrap}
+header{flex-wrap:wrap}
+summary{cursor:pointer;padding:16px 0}
+summary small{display:inline;margin-left:6px}
+#access{padding:4px 0 16px}
+#access .actions{margin-top:16px}
+#accessResult{color:var(--amber);font-size:14px}
+
 small,p,footer,#net,#result,#feedback{font-size:14px;color:var(--dim)}
 small{display:block;margin-top:3px}
 p{margin:6px 0 20px}
@@ -28,7 +35,7 @@ nav i:after{content:"";position:absolute;right:0;top:-3px;border:solid currentCo
 .row+.row,footer,.actions{border-top:1px solid var(--line)}
 select{font:inherit;background:var(--key);color:inherit;border:1px solid var(--line);border-radius:9px;padding:10px;width:100%;margin:8px 0;cursor:pointer}
 input,button{accent-color:var(--signal);font:inherit}
-input[type=url],input[type=password]{width:100%;margin:7px 0 16px;padding:12px 14px;background:var(--black);border:1px solid var(--line);border-radius:9px}
+input[type=text],input[type=url],input[type=password]{width:100%;margin:7px 0 16px;padding:12px 14px;background:var(--black);border:1px solid var(--line);border-radius:9px}
 input[type=checkbox]{width:21px;height:21px;flex:none;margin:0}
 input[role=switch]{appearance:none;width:46px;height:26px;background:var(--key);border-radius:16px}
 input[role=switch]:before{display:block;content:"";width:18px;height:18px;border-radius:50%;margin:4px;background:var(--light)}
@@ -38,7 +45,7 @@ input[type=range]{width:35%;height:44px;margin:0 0 0 auto}
 output{min-width:45px;text-align:right}
 button{border:0;border-radius:10px;font-weight:600;background:var(--signal);color:var(--ink);padding:10px 16px;min-height:44px}
 button,input,label{cursor:pointer}
-input[type=url],input[type=password]{cursor:text}
+input[type=text],input[type=url],input[type=password]{cursor:text}
 button.secondary,.arrow{background:var(--key);color:var(--light)}
 button:disabled{opacity:.42;cursor:default}
 button:enabled:hover{filter:brightness(1.13)}
@@ -74,7 +81,7 @@ nav i{min-width:0}#source{text-align:center}#target{text-align:right}
 }
 </style>
 <main>
-<header><strong><svg width="26" height="28" viewBox="0 0 26 28" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" aria-hidden="true"><path d="M3 11v6M8 6v16M13 2v24M18 8v12M23 12v4"/></svg>Alice2MA</strong><span id="net">Подключение…</span></header>
+<header><strong><img width="38" height="38" src="/logo.png" alt="">Alice2MA</strong><span id="net">Подключение…</span></header>
 <form id="home" hidden>
 <section id="route">
 <nav aria-label="Маршрут трека"><span>Алиса</span><i></i><span id="source"></span><i></i><span id="target"></span></nav>
@@ -126,6 +133,21 @@ nav i{min-width:0}#source{text-align:center}#target{text-align:right}
 <div class="actions"><button id="back" class="secondary" type="button">Назад</button><button id="next">Проверить связь</button></div>
 </section>
 </form>
+<section id="security" hidden>
+<details id="accessDetails"><summary>Доступ к панели <small id="accessState"></small></summary>
+<form id="access">
+<label class="row"><span>Вход по паролю</span><input id="protected" type="checkbox" role="switch"></label>
+<div id="credentials">
+<label>Логин<input type="text" id="login" required pattern="[A-Za-z0-9._\-]{1,48}" autocomplete="username" autocapitalize="off" spellcheck="false"></label>
+<label>Новый пароль<input type="password" id="newPassword" autocomplete="new-password" minlength="10" required></label>
+<label>Повторите пароль<input type="password" id="repeatPassword" autocomplete="new-password" required></label>
+<small>Минимум 10 символов. После сохранения браузер запросит новые данные.</small>
+</div>
+<label class="row" id="openWarning" hidden><input type="checkbox" id="acceptOpen"><span>Разрешить всем в сети изменять настройки и управлять плеерами без пароля</span></label>
+<div class="actions"><span id="accessResult" role="status"></span><button id="applyAccess">Сохранить доступ</button></div>
+</form>
+</details>
+</section>
 <footer hidden id="health"><span id="luna"></span><span id="quiet"></span><span id="vol"></span></footer>
 </main>
 <script>
@@ -139,7 +161,43 @@ async function post(path,data){
  if(!r.ok)throw Error((await r.text()).trim()||'Не удалось сохранить')
  if(path==='/probe')return r.json()
 }
+function showAccess(){
+ const locked=$('protected').checked
+ $('credentials').hidden=!locked
+ for(const key of ['login','newPassword','repeatPassword'])$(key).disabled=!locked
+ $('openWarning').hidden=locked
+ $('acceptOpen').required=!locked
+ $('acceptOpen').checked=false
+ put('accessResult','')
+}
+$('protected').onchange=showAccess
+$('accessDetails').ontoggle=()=>{
+ if(!live)return
+ $('protected').checked=!live.Open
+ $('login').value=live.Login||'alice2ma'
+ $('newPassword').value=$('repeatPassword').value=''
+ showAccess()
+}
+$('access').onsubmit=async e=>{
+ e.preventDefault()
+ if($('protected').checked && $('newPassword').value!==$('repeatPassword').value){
+  put('accessResult','Пароли не совпадают')
+  return
+ }
+ $('applyAccess').disabled=true
+ try{
+  const locked=$('protected').checked
+  await post('/access',locked?{User:$('login').value,Password:$('newPassword').value}:{Disable:true})
+  $('newPassword').value=$('repeatPassword').value=''
+  if(locked){location.reload();return}
+  $('accessDetails').open=false
+  await refresh()
+ }catch(err){put('accessResult',err.message)}
+ finally{$('applyAccess').disabled=false}
+}
 function render(s){
+ $('security').hidden=false
+ put('accessState',s.Open?'Без пароля':'Вход по паролю')
  const c=s.Config
  if(!draft||!step)light('net',s.Online,s.Online?'Music Assistant в сети':c.Server?'Нет связи с Music Assistant':'Первая настройка')
  light('luna',s.Luna,'Luna');light('quiet',s.Quiet,s.Quiet?'Музыка на Станции заглушена':'Локальный звук включён')
