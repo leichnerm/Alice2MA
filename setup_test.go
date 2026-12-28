@@ -99,7 +99,7 @@ func TestOrderedPlayback(t *testing.T) {
 			case "providers":
 				var ps []Provider
 				for _, d := range []string{"yandex_music", "plex", "apple_music"} {
-					ps = append(ps, Provider{Domain: d, Type: "music", ID: d, Available: true, Features: []string{"search", "library_tracks"}})
+					ps = append(ps, Provider{Domain: d, Name: "Каталог " + d, Type: "music", ID: d, Available: true, Features: []string{"search", "library_tracks"}})
 				}
 				resp["result"] = ps
 			case "music/item_by_uri":
@@ -131,7 +131,7 @@ func TestOrderedPlayback(t *testing.T) {
 	sel, e := c.play("speaker", state(), false)
 	callsMu.Lock()
 	defer callsMu.Unlock()
-	if e != nil || sel.Domain != "apple_music" || !slices.Equal(attempts, []string{"plex://track/1", "apple_music://track/1"}) {
+	if e != nil || sel.Domain != "apple_music" || sel.Source != "Каталог apple_music" || !slices.Equal(attempts, []string{"plex://track/1", "apple_music://track/1"}) {
 		t.Fatal(e, attempts)
 	}
 }

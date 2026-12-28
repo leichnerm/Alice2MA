@@ -184,9 +184,15 @@ func TestWizardTransaction(t *testing.T) {
 		}
 		return w.Body.Bytes()
 	}
-	var v Inventory
+	var v struct {
+		Inventory
+		DefaultOrder []string
+	}
 	if err := json.Unmarshal(post("/probe", cfg, cfg.token, 200), &v); err != nil || len(v.Players) != 2 || len(v.Services) != 1 || !v.valid(cfg) {
 		t.Fatalf("inventory %v %v", v, err)
+	}
+	if v.Services["yandex_music"] != "Яндекс Музыка" || !slices.Equal(v.DefaultOrder, []string{"tidal", "yandex_music"}) {
+		t.Fatalf("unexpected probe defaults: %+v", v)
 	}
 	path := root + "/config.json"
 	if _, err := os.Stat(path); !os.IsNotExist(err) || state().Revision != 0 {

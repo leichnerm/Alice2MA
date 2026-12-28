@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -41,27 +42,25 @@ type Provider struct {
 	Features           []string `json:"supported_features"`
 }
 
-func (p Provider) label() string {
-	switch p.Domain {
-	case "plex":
-		return "Plex"
-	case "tidal":
-		return "TIDAL"
-	case "yandex_music":
-		return "Яндекс Музыка"
-	}
-	if p.Name != "" {
-		return p.Name
-	}
-	return p.Domain
-}
+const missingService = "Подключите Яндекс Музыку в Music Assistant. Она нужна для определения треков Алисы."
+
 func (m *MA) providers() ([]Provider, error) {
 	var all, ps []Provider
 	if err := m.call("providers", Args{}, &all); err != nil {
 		return nil, err
 	}
+	unnamed := 0
 	for _, p := range all {
 		if p.Available && p.Type == "music" && (p.Domain == "yandex_music" || slices.Contains(p.Features, "search") && slices.Contains(p.Features, "library_tracks")) {
+			p.Name = strings.TrimSpace(p.Name)
+			if p.Name == "" {
+				if p.Domain == "yandex_music" {
+					p.Name = "Яндекс Музыка"
+				} else {
+					unnamed++
+					p.Name = "Сервис без названия " + strconv.Itoa(unnamed)
+				}
+			}
 			ps = append(ps, p)
 		}
 	}
@@ -80,10 +79,10 @@ func inventory(c Config) (Inventory, error) {
 	}
 	v.Services = map[string]string{}
 	for _, p := range ps {
-		v.Services[p.Domain] = p.label()
+		v.Services[p.Domain] = p.Name
 	}
 	if v.Services["yandex_music"] == "" {
-		return v, errors.New("Подключите Яндекс Музыку в Music Assistant. Она нужна для определения трека Алисы.")
+		return v, errors.New(missingService)
 	}
 	players, e := m.players()
 	if e != nil {
@@ -209,7 +208,10 @@ func configure(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(v)
+		json.NewEncoder(w).Encode(struct {
+			Inventory
+			DefaultOrder []string
+		}{v, []string{"tidal", "yandex_music"}})
 		return
 	}
 	disabling := !c.Enabled && c.Server == old.Config.Server && c.token == old.Config.token && slices.Equal(c.Outputs, old.Config.Outputs) && slices.Equal(c.Order, old.Config.Order) && c.Limit >= 1 && c.Limit <= 100
