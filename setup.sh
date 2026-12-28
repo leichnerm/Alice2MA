@@ -101,7 +101,7 @@ install_alice2ma() (
         if [ "$mounted" = 1 ]; then umount "$tmp/stock"; fi
         # Never recursively remove a directory containing a bind mount.
         rmdir "$tmp/stock" 2>/dev/null
-        rm -f "$tmp"/*.yampkg "$tmp/SHA256SUMS" "$tmp/quiet.cfg" "$tmp/live" "$tmp/check.log"
+        rm -f "$tmp"/*.yampkg "$tmp/SHA256SUMS" "$tmp/quiet.cfg" "$tmp/live" "$tmp/check.log" "$tmp/status"
         rmdir "$tmp" /tmp/alice2ma-setup.lock
         exit "$code"
     }
@@ -120,17 +120,25 @@ install_alice2ma() (
     mkdir "$tmp/stock"
     mount -o bind /system/vendor/quasar "$tmp/stock"
     mounted=1
+    if [ -n "$old" ]; then
+        # A running binary plugin holds a shared YAM lock. Authenticate
+        # before stopping it, without exposing credentials in argv.
+        auth=$(printf '%s:%s' "${old%%.*}" "$(cat "$source/password")" | base64 | tr -d '\r\n')
+        printf 'header = "Authorization: Basic %s"\n' "$auth" |
+            curl -fsS --noproxy '*' --max-time 5 -K - http://127.0.0.1:8077/status -o "$tmp/status"
+        unset auth
+        grep -Eq '"Mode":"(idle|paused)"' "$tmp/status" && ! grep -q '"Separate":true' "$tmp/status" ||
+            fail 'Остановите музыку перед установкой.'
+        echo 'Переношу настройки и пароль. Исходные данные сохраняются.'
+        stopped=1
+        post "$old/service/disable"
+    fi
     "$yam" install -y "$tmp/$file"
     installed=1
     "$bridge" setup-stage "$tmp" "$old"
     umount "$tmp/stock"
     mounted=0
-    if [ -n "$old" ]; then
-        "$bridge" setup-check "$source" "${old%%.*}" before
-        echo 'Переношу настройки и пароль. Исходные данные сохраняются.'
-        stopped=1
-        post "$old/service/disable"
-    elif [ -f "$tmp/live" ]; then
+    if [ -z "$old" ] && [ -f "$tmp/live" ]; then
         fail 'Найдена активная подмена Quasar без прежнего сервиса.'
     fi
     mkdir "$data"
