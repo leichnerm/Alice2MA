@@ -11,7 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"slices"
-	"strings"
+
 	"sync"
 	"syscall"
 	"time"
@@ -20,10 +20,12 @@ import (
 //go:embed index.html
 var page []byte
 
-const dir = "/data/midi-wiim"
+const dir = "/data/alice2ma"
 
 type Status struct {
-	Config Config
+	Config               Config
+	CanSeparate, CanSync bool
+	StationError         string
 	Inventory
 	Revision                                    int
 	Track, Title, Artist, Source, Message, Mode string
@@ -64,7 +66,7 @@ func serve(password string) http.HandlerFunc {
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'")
 		user, p, ok := r.BasicAuth()
-		if !ok || user != "midi" || subtle.ConstantTimeCompare([]byte(p), []byte(password)) != 1 {
+		if !ok || user != "alice2ma" || subtle.ConstantTimeCompare([]byte(p), []byte(password)) != 1 {
 			w.Header().Set("WWW-Authenticate", `Basic realm="Alice2MA"`)
 			http.Error(w, "Войдите в панель", 401)
 			return
@@ -315,6 +317,33 @@ func outputLoop(group string) {
 	}
 }
 func main() {
+	raw, readErr := os.ReadFile(quasarPath)
+	f, quiet, compatErr := inspect(raw)
+	if len(os.Args) == 2 {
+		switch os.Args[1] {
+		case "prepare", "verify":
+			if readErr != nil {
+				log.Fatal(readErr)
+			}
+			if e := prepare(raw, os.Args[1] == "verify"); e != nil {
+				log.Fatal(e)
+			}
+			return
+		case "doctor":
+			detect(f).report(quiet, compatErr)
+			if compatErr != nil {
+				log.Fatal(compatErr)
+			}
+			return
+		}
+	}
+	device = detect(f)
+	status.CanSeparate = device.separate
+	status.CanSync = device.stereo != ""
+	status.Quiet = quiet
+	if compatErr != nil {
+		status.StationError = compatErr.Error()
+	}
 	password := initPanel()
 	if len(os.Args) == 3 && os.Args[1] == "check" && digits.MatchString(os.Args[2]) {
 		c := state().Config
@@ -346,15 +375,6 @@ func main() {
 		os.Exit(0)
 	}()
 	go volumeLoop()
-	go func() {
-		for {
-			cfg, _ := os.ReadFile("/system/vendor/quasar/quasar.cfg")
-			mu.Lock()
-			status.Quiet = strings.Count(string(cfg), "midi_wiim_silence mute=true") == 3
-			mu.Unlock()
-			time.Sleep(time.Second)
-		}
-	}()
 	srv := http.Server{Addr: ":8077", Handler: serve(password), ReadHeaderTimeout: 4 * time.Second, ReadTimeout: 8 * time.Second, WriteTimeout: 65 * time.Second}
 	log.Fatal(srv.ListenAndServe())
 }

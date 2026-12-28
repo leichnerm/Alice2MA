@@ -95,7 +95,7 @@ nav i{min-width:0}#source{text-align:center}#target{text-align:right}
 <small id="volumeHint"></small>
 <small id="volumeError" role="status" style="color:var(--amber)"></small>
 </div></div>
-<label class="row" id="limitRow"><span>Предел для музыки<small>При уровне 10 на Миди</small></span><input type="range" min="1" max="100" id="limit"><output id="pct" for="limit"></output></label>
+<label class="row" id="limitRow"><span>Предел для музыки<small>При уровне 10 на Станции</small></span><input type="range" min="1" max="100" id="limit"><output id="pct" for="limit"></output></label>
 </section>
 <div class="row"><span id="result" role="status"></span><button id="save" disabled>Сохранить</button></div>
 </form>
@@ -104,7 +104,7 @@ nav i{min-width:0}#source{text-align:center}#target{text-align:right}
 <ol id="steps"><li><span>1 </span>Сервер</li><li><span>2 </span>Плееры</li><li><span>3 </span>Сервисы</li></ol>
 <div id="step0">
 <h1 tabindex="-1">Подключите Music Assistant</h1>
-<p>Миди проверит подключение и получит список плееров и музыкальных сервисов.</p>
+<p>Станция проверит подключение и получит список плееров и музыкальных сервисов.</p>
 <label>Адрес сервера<input id="server" type="url" required placeholder="http://musicassistant.local:8095" spellcheck="false" autocapitalize="off"></label>
 <label>Токен доступа<input id="token" type="password" autocomplete="off" placeholder="Вставьте токен"></label>
 <small id="tokenHint"></small>
@@ -117,7 +117,7 @@ nav i{min-width:0}#source{text-align:center}#target{text-align:right}
 </div>
 <div id="step2" hidden>
 <h1 tabindex="-1">Где искать треки?</h1>
-<p>Поставьте любимый сервис первым. Если запись не найдётся или не запустится, Миди попробует следующий включённый сервис.</p>
+<p>Поставьте любимый сервис первым. Если запись не найдётся или не запустится, Станция попробует следующий включённый сервис.</p>
 <div id="services"></div>
 <p>Яндекс Музыка определяет, что выбрала Алиса, даже если вы отключите её для воспроизведения.</p>
 <small id="summary"></small>
@@ -135,24 +135,26 @@ let live,draft,inventory,step=0,dirty=false,busy=false,order=[],pending=false
 const names=(v,ids)=>ids.map(id=>v.Players?.find(p=>p.ID===id)?.Name||'Плеер недоступен').join(', ')
 function light(id,ok,text){put(id,(ok?'● ':'○ ')+text);$(id).className=ok?'good':'warn'}
 async function post(path,data){
- const r=await fetch(path,{method:'POST',headers:{'X-Midi':'1','Content-Type':'application/json'},body:JSON.stringify(data)})
+ const r=await fetch(path,{method:'POST',headers:{'X-Alice2MA':'1','Content-Type':'application/json'},body:JSON.stringify(data)})
  if(!r.ok)throw Error((await r.text()).trim()||'Не удалось сохранить')
  if(path==='/probe')return r.json()
 }
 function render(s){
  const c=s.Config
  if(!draft||!step)light('net',s.Online,s.Online?'Music Assistant в сети':c.Server?'Нет связи с Music Assistant':'Первая настройка')
- light('luna',s.Luna,'Luna');light('quiet',s.Quiet,s.Quiet?'Музыка на Миди заглушена':'Локальный звук включён')
- put('vol',s.Separate?'Голос · '+s.VoiceLevel+'%  /  Шкала музыки · '+s.Volume+'%':s.Volume>=0?'Миди · '+s.Volume+'%':'Громкость недоступна')
- put('volumeError',s.VolumeError||'')
+ light('luna',s.Luna,'Luna');light('quiet',s.Quiet,s.Quiet?'Музыка на Станции заглушена':'Локальный звук включён')
+ put('vol',s.Separate?'Голос · '+s.VoiceLevel+'%  /  Шкала музыки · '+s.Volume+'%':s.Volume>=0?'Станция · '+s.Volume+'%':'Громкость недоступна')
+ $('volume').querySelector('[value=auto]').disabled=!s.CanSeparate
+ $('volume').querySelector('[value=sync]').disabled=!s.CanSync
+ put('volumeError',s.VolumeError||(!s.CanSync?'Нет данных о громкости Quasar':!s.CanSeparate?'Раздельная громкость недоступна на этой прошивке.':''))
  if(!c.Server){if(!draft)openSetup();return}
  if(draft)return
  $('home').hidden=$('health').hidden=false
  const sources=c.Order.map(d=>s.Services?.[d]||d)
  put('source',c.Enabled&&s.Source||'Music Assistant');put('target',names(s,c.Outputs))
- put('title',!c.Enabled?'Передача выключена':!s.Quiet?'Нужна настройка Миди':s.Mode==='paused'?'Пауза':s.Title||'Жду выбора Алисы')
+ put('title',!c.Enabled?'Передача выключена':!s.Quiet?'Нужна настройка Станции':s.Mode==='paused'?'Пауза':s.Title||'Жду выбора Алисы')
  put('detail',!c.Enabled?'Плеерами можно управлять в Music Assistant':!s.Quiet?'Локальный звук включён':s.Artist?(s.Mode==='paused'?s.Title+' · ':'')+s.Artist:'Скажите «Алиса, включи музыку»')
- put('msg',c.Enabled&&!s.Quiet?'Передача начнётся после включения режима тишины. Если установлен загрузочный скрипт, перезагрузите Миди.':!s.Online?'Проверьте сервер и токен.':c.Enabled?s.Message:'')
+ put('msg',s.StationError||(c.Enabled&&!s.Quiet?'Передача начнётся после включения режима тишины. Если установлен загрузочный скрипт, перезагрузите Станцию.':!s.Online?'Проверьте сервер и токен.':c.Enabled?s.Message:''))
  put('serverName',c.Server);put('priority',sources.join(' → '))
  if(!dirty){$('enabled').checked=c.Enabled;$('volume').value=!c.Volume?'off':c.Automatic?'auto':'sync';$('limit').value=c.Limit;levels()}
 }
@@ -160,7 +162,7 @@ async function refresh(){
  if(pending)return
  pending=true
  try{let r=await fetch('/status');if(!r.ok)throw Error();live=await r.json();render(live)}
- catch{light('net',false,'Нет связи с Миди')}finally{pending=false}
+ catch{light('net',false,'Нет связи со Станцией')}finally{pending=false}
 }
 function levels(){const mode=$('volume').value
  $('limitRow').hidden=mode==='off'

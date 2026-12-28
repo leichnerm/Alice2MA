@@ -1,9 +1,10 @@
-name: midi/wiim
-version: 0.3.1
+name: alice2ma/bridge
+version: 0.4.0
 license: LicenseRef-Private
-description: Alice2MA для Станции Миди и Music Assistant
-targets: [cucumber]
+description: Alice2MA для Станции и Music Assistant
+targets: [PLATFORM]
 depends: ["yam/luna >=0.2.43"]
 files:
-  share/luna/plugins/midi.wiim/plugin.toml: plugin.toml
-  share/luna/plugins/midi.wiim/bin/bridge: bridge
+  share/luna/plugins/alice2ma.bridge/plugin.toml: plugin.toml
+  share/luna/plugins/alice2ma.bridge/bin/bridge: bridge
+  share/luna/plugins/alice2ma.bridge/S96alice2ma: S96alice2ma

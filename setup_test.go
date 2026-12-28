@@ -64,8 +64,8 @@ func TestFirstRun(t *testing.T) {
 	status.Config.token = "old-secret"
 	mu.Unlock()
 	req := httptest.NewRequest("POST", "/probe", strings.NewReader(`{"Server":"http://other.local:8095"}`))
-	req.SetBasicAuth("midi", password)
-	req.Header.Set("X-Midi", "1")
+	req.SetBasicAuth("alice2ma", password)
+	req.Header.Set("X-Alice2MA", "1")
 	w := httptest.NewRecorder()
 	serve(password)(w, req)
 	if w.Code != 400 || strings.Contains(w.Body.String(), "old-secret") {

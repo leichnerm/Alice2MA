@@ -1,0 +1,6 @@
+#!/bin/sh
+[ "$1" = start ] || exit 0
+bridge=/data/yam/share/luna/plugins/alice2ma.bridge/bin/bridge
+[ -x "$bridge" ] && [ -x /data/yam/bin/luna ] || exit 0
+"$bridge" verify || exit 0
+mount -o bind /data/alice2ma/quiet.cfg /system/vendor/quasar/quasar.cfg

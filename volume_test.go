@@ -33,8 +33,16 @@ func TestQuasarLevel(t *testing.T) {
 	if int(binary.LittleEndian.Uint32(d)) != len(d)-4 {
 		t.Fatal("length")
 	}
+	var f firmware
+	f.Stereo.Port = 9921
+	f.IO.Port = 9910
+	f.Volume.Settings.Map = `{"0":0,"1":49,"20":255}`
+	h := f.hardware("Limits: Playback 0 - 255")
+	if !h.separate {
+		t.Fatal(h)
+	}
 	for p, want := range map[int]int{0: 0, 5: 49, 45: 136, 50: 147, 60: 168, 100: 255} {
-		if master(p) != want {
+		if h.curve[p/5] != want {
 			t.Fatal(p)
 		}
 	}

@@ -106,11 +106,8 @@ func (v *volumeSession) restore() bool {
 
 func volumeLoop() {
 	for {
-		if !state().Config.Automatic || !state().Config.Volume {
-			level := logical(volume())
-			(&volumeSession{voice: level, level: level}).publish(false, "")
-			time.Sleep(time.Second)
-			continue
+		if device.stereo == "" {
+			return
 		}
 		v := volumeSession{voice: -1, level: -1}
 		v.follow()
@@ -121,8 +118,8 @@ func volumeLoop() {
 				time.Sleep(time.Second)
 			}
 		}
-		if state().Config.Automatic && state().Config.Volume {
-			problem = "Нет связи с регулятором Миди. Повтор через секунду."
+		if state().Config.Volume {
+			problem = "Нет связи с регулятором Станции. Повтор через секунду."
 		}
 		v.publish(false, problem)
 		time.Sleep(time.Second)
@@ -130,7 +127,7 @@ func volumeLoop() {
 }
 
 func (v *volumeSession) follow() {
-	c, e := net.DialTimeout("tcp", "127.0.0.1:9921", time.Second)
+	c, e := net.DialTimeout("tcp", device.stereo, time.Second)
 	if e != nil {
 		return
 	}
@@ -205,7 +202,7 @@ func (v *volumeSession) follow() {
 				continue
 			}
 			if p < 0 {
-				v.publish(false, "Не удалось получить громкость плеера. Следующая команда задаст уровень по шкале Миди.")
+				v.publish(false, "Не удалось получить громкость плеера. Следующая команда задаст уровень по шкале Станции.")
 				continue
 			}
 			target = startupLevel(p, v.voice, v.level)
@@ -238,12 +235,10 @@ func (v *volumeSession) follow() {
 					v.active = false
 					v.publish(false, "")
 				}
-				if !s.Config.Automatic || !s.Config.Volume {
-					return
-				}
+
 				continue
 			}
-			if !v.active {
+			if !v.active && device.separate {
 				v.active = true
 				v.publish(false, "")
 				initial = make(chan int, 1)

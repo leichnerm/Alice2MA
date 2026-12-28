@@ -168,6 +168,10 @@ func initPanel() string {
 	b, _ := os.ReadFile(path)
 	raw, _ := os.ReadFile(root + "/config.json")
 	status.Config = loadConfig(raw)
+	if (status.Config.Automatic && !device.separate) || device.stereo == "" {
+		status.Config.Volume = false
+		status.Config.Automatic = false
+	}
 	return strings.TrimSpace(string(b))
 }
 
@@ -175,7 +179,7 @@ var saving sync.Mutex
 
 func configure(w http.ResponseWriter, r *http.Request) {
 	var req settings
-	if r.Header.Get("X-Midi") != "1" || json.NewDecoder(http.MaxBytesReader(w, r.Body, 32768)).Decode(&req) != nil {
+	if r.Header.Get("X-Alice2MA") != "1" || json.NewDecoder(http.MaxBytesReader(w, r.Body, 32768)).Decode(&req) != nil {
 		http.Error(w, "Запрос отклонён", 400)
 		return
 	}
@@ -208,6 +212,10 @@ func configure(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	disabling := !c.Enabled && c.Server == old.Config.Server && c.token == old.Config.token && slices.Equal(c.Outputs, old.Config.Outputs) && slices.Equal(c.Order, old.Config.Order) && c.Limit >= 1 && c.Limit <= 100
+	if !disabling && c.Volume && (!old.CanSync || c.Automatic && !old.CanSeparate) {
+		http.Error(w, "Этот режим громкости недоступен на Станции.", 409)
+		return
+	}
 	if !disabling && (e != nil || !v.valid(c)) {
 		http.Error(w, "Проверьте доступность сервисов и плееров. Не выбирайте группу вместе с её участниками.", 409)
 		return

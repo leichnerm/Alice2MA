@@ -14,7 +14,7 @@ import (
 	"google.golang.org/protobuf/encoding/protowire"
 )
 
-// Quasar on Cucumber. See Luna's quasar_volume.rs for the wire format.
+// Quasar volume protocol. See Luna's quasar_volume.rs for the wire format.
 // Only consume volume state, never retain unrelated stereo_pair messages.
 func number(b []byte, want protowire.Number, wire protowire.Type) (uint64, bool) {
 	for len(b) > 0 {
@@ -96,7 +96,7 @@ func volumeDirective(level int) []byte {
 }
 
 func setStation(level int) error {
-	c, e := net.DialTimeout("tcp", "127.0.0.1:9910", 300*time.Millisecond)
+	c, e := net.DialTimeout("tcp", device.io, 300*time.Millisecond)
 	if e != nil {
 		return e
 	}
@@ -106,15 +106,11 @@ func setStation(level int) error {
 	return e
 }
 
-func master(level int) int {
-	if level == 0 {
-		return 0
-	}
-	return 49 + ((level/5-1)*206+9)/19
-}
-
 func setSpeaker(level int) error {
+	if !device.separate || level < 0 || level > 100 {
+		return errors.New("unsupported volume")
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
-	return exec.CommandContext(ctx, "/usr/bin/amixer", "-q", "sset", "Master", fmt.Sprint(master(level))).Run()
+	return exec.CommandContext(ctx, "/usr/bin/amixer", "-q", "sset", "Master", fmt.Sprint(device.curve[level/5])).Run()
 }

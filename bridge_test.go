@@ -55,7 +55,7 @@ func TestWeb(t *testing.T) {
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest("POST", "/config", strings.NewReader("{}"))
 		if tc.auth {
-			r.SetBasicAuth("midi", "test")
+			r.SetBasicAuth("alice2ma", "test")
 		}
 		serve("test")(w, r)
 		if w.Code != tc.want {
@@ -64,9 +64,9 @@ func TestWeb(t *testing.T) {
 	}
 }
 func TestVolume(t *testing.T) {
-	for raw, level := range map[int]int{0: 0, 58: 50, 66: 60, 75: 70, 100: 100} {
-		if logical(raw) != level || scaled(logical(raw), 50) != level/2 {
-			t.Error(raw, logical(raw))
+	for level := 0; level <= 100; level += 10 {
+		if scaled(level, 50) != level/2 {
+			t.Error(level)
 		}
 	}
 }

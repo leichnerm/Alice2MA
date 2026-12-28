@@ -1,6 +1,6 @@
-id = "midi.wiim"
+id = "alice2ma.bridge"
 name = "Alice2MA"
-version = "0.3.1"
+version = "0.4.0"
 description = "Передача выбора Алисы в Music Assistant"
 entry = "bin/bridge"
 permissions = ["exec","ipc.speech"]
@@ -9,5 +9,5 @@ kind = "binary"
 mode = "service"
 path = "bin/bridge"
 [compatibility]
-models = ["cucumber","yandexmidi"]
+models = []
 features = []

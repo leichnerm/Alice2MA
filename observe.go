@@ -126,18 +126,6 @@ func (t *tail) read() [][]string {
 
 var httpLocal = &http.Client{Timeout: 4 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
-func volume() int {
-	r, e := httpLocal.Get("http://127.0.0.1:8099/api/volume/get")
-	if e != nil {
-		return -1
-	}
-	defer r.Body.Close()
-	var v struct{ Percent *int }
-	if json.NewDecoder(r.Body).Decode(&v) != nil || v.Percent == nil {
-		return -1
-	}
-	return *v.Percent
-}
 func speech() {
 	for {
 		req, e := http.NewRequest("POST", os.Getenv("LUNA_API_URL")+"/speech/next", bytes.NewBufferString("{}"))
@@ -171,12 +159,4 @@ func speech() {
 	}
 }
 
-// Cucumber maps logical levels 1..20 to ALSA 49..255, and 0 to mute.
-func logical(percent int) int {
-	if percent <= 0 {
-		return percent
-	}
-	level := 1 + ((percent*255-4900)*19+10300)/20600
-	return max(1, min(20, level)) * 5
-}
 func scaled(percent, limit int) int { return (percent*limit + 50) / 100 }

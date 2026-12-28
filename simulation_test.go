@@ -62,7 +62,7 @@ func TestPanel(t *testing.T) {
 	h := serve("test")
 	for _, path := range []string{"/", "/status"} {
 		req := httptest.NewRequest("GET", path, nil)
-		req.SetBasicAuth("midi", "test")
+		req.SetBasicAuth("alice2ma", "test")
 		w := httptest.NewRecorder()
 		h(w, req)
 		if w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" {
