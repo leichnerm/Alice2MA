@@ -1,6 +1,6 @@
 id = "midi.wiim"
 name = "Alice2MA"
-version = "0.2.1"
+version = "0.3.1"
 description = "Передача выбора Алисы в Music Assistant"
 entry = "bin/bridge"
 permissions = ["exec","ipc.speech"]

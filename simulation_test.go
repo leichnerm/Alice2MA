@@ -96,3 +96,44 @@ func TestLibraryTrack(t *testing.T) {
 		t.Error("missing stream match")
 	}
 }
+
+func TestGroupChangesInput(t *testing.T) {
+	old := state()
+	defer func() { mu.Lock(); status = old; mu.Unlock() }()
+	up := websocket.Upgrader{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, e := up.Upgrade(w, r, nil)
+		if e != nil {
+			return
+		}
+		defer c.Close()
+		count := 0
+		var req struct {
+			ID      string `json:"message_id"`
+			Command string
+		}
+		for c.ReadJSON(&req) == nil {
+			var result any = true
+			if req.Command == "players/all" {
+				count++
+				mode, level := "playing", 25
+				if count == 1 {
+					mode = "idle"
+				}
+				if count < 4 {
+					level = 33
+				}
+				result = []Args{{"player_id": "wifi", "type": "group", "playback_state": mode, "group_volume": level}}
+			}
+			c.WriteJSON(Args{"message_id": req.ID, "result": result})
+		}
+	}))
+	defer srv.Close()
+	cfg := Config{Server: srv.URL, token: "test", Outputs: []string{"wifi"}, Enabled: true, Volume: true, Automatic: true, Limit: 50}
+	mu.Lock()
+	status = Status{Config: cfg, Quiet: true, Mode: "playing"}
+	mu.Unlock()
+	if value := cfg.initialLevel(); value != 50 {
+		t.Fatalf("expected 50 after input change, got %d", value)
+	}
+}

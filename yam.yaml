@@ -1,5 +1,5 @@
 name: midi/wiim
-version: 0.2.1
+version: 0.3.1
 license: LicenseRef-Private
 description: Alice2MA для Станции Миди и Music Assistant
 targets: [cucumber]

@@ -18,6 +18,7 @@ type Config struct {
 	Server          string
 	Outputs, Order  []string
 	Enabled, Volume bool
+	Automatic       bool
 	Limit           int
 	token           string
 }
@@ -139,7 +140,7 @@ func loadConfig(raw []byte) Config {
 		Tidal bool
 	}
 	if json.Unmarshal(raw, &s) != nil || s.Limit < 1 || s.Limit > 100 {
-		return Config{Volume: true, Limit: 50}
+		return Config{Volume: true, Automatic: true, Limit: 50}
 	}
 	if s.Group != "" && s.Server == "" {
 		// Legacy settings lacked a server address. Require explicit setup.

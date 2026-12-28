@@ -9,9 +9,11 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -26,6 +28,10 @@ type Status struct {
 	Revision                                    int
 	Track, Title, Artist, Source, Message, Mode string
 	Volume                                      int
+	VoiceLevel                                  int
+	Separate                                    bool
+	VolumeError                                 string
+	adjustment, baseline                        uint64
 	Luna, Quiet, Online                         bool
 }
 
@@ -200,6 +206,7 @@ func bridge() {
 func outputLoop(group string) {
 	var owner Config
 	var owned, id string
+	var applied uint64
 	first, paused, vol := true, false, -1
 	tick := time.NewTicker(300 * time.Millisecond)
 	defer tick.Stop()
@@ -210,6 +217,7 @@ func outputLoop(group string) {
 			owner.token = c.token
 		}
 		removed := !c.Enabled || !s.Quiet || !slices.Contains(c.Outputs, group) || id != "" && owner.Server != c.Server
+
 		if removed || s.Mode != "playing" {
 			if id != "" && !paused {
 				q, e := owner.queue(group)
@@ -284,16 +292,25 @@ func outputLoop(group string) {
 			paused = false
 			note("Воспроизведение продолжено")
 		}
-		if !c.Volume || vol < 0 {
-			vol = s.Volume
+		current := state()
+		if current.Revision != s.Revision || current.Track != id || !still(current) {
+			continue
 		}
-		if c.Volume && s.Volume >= 0 && s.Volume != vol && still(s) {
-			if c.send("players/cmd/volume_set", Args{"player_id": group, "volume_level": scaled(s.Volume, c.Limit)}) == nil {
-				vol = s.Volume
-			} else {
-				note("Ошибка громкости")
-				time.Sleep(time.Second)
+		if current.Separate || c.Automatic {
+			vol = -1
+			if !current.musicChange(applied) {
+				continue
 			}
+		} else if !c.Volume || vol < 0 || current.Volume < 0 || current.Volume == vol {
+			vol = current.Volume
+			continue
+		}
+		if c.send("players/cmd/volume_set", Args{"player_id": group, "volume_level": scaled(current.Volume, c.Limit)}) == nil {
+			vol = current.Volume
+			applied = current.adjustment
+		} else {
+			note("Ошибка громкости")
+			time.Sleep(time.Second)
 		}
 	}
 }
@@ -316,12 +333,23 @@ func main() {
 	go observe()
 	go speech()
 	go bridge()
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, syscall.SIGTERM, os.Interrupt)
+	go func() {
+		<-stop
+		mu.Lock()
+		status.Config.Volume = false
+		mu.Unlock()
+		for i := 0; i < 40 && state().Separate; i++ {
+			time.Sleep(50 * time.Millisecond)
+		}
+		os.Exit(0)
+	}()
+	go volumeLoop()
 	go func() {
 		for {
 			cfg, _ := os.ReadFile("/system/vendor/quasar/quasar.cfg")
-			v := logical(volume())
 			mu.Lock()
-			status.Volume = v
 			status.Quiet = strings.Count(string(cfg), "midi_wiim_silence mute=true") == 3
 			mu.Unlock()
 			time.Sleep(time.Second)

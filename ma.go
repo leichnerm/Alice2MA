@@ -67,7 +67,9 @@ func (m *MA) call(command string, args Args, out any) error {
 }
 
 type Player struct {
-	ID         string `json:"player_id"`
+	ID         string   `json:"player_id"`
+	Level      *float64 `json:"volume_level"`
+	GroupLevel *float64 `json:"group_volume"`
 	Name, Type string
 	Enabled    bool
 	Members    []string `json:"group_members"`
