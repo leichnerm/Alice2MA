@@ -107,8 +107,7 @@ func serve(access *panelAccess) http.HandlerFunc {
 }
 func observe() {
 	var t tail
-	var since time.Time
-	var prev observation
+	var monitor playbackMonitor
 	var last os.FileInfo
 	var obs observation
 	for range time.Tick(250 * time.Millisecond) {
@@ -119,39 +118,48 @@ func observe() {
 				last = info
 			}
 		}
-		events := t.read()
+		events := t.read(journal)
 		mu.Lock()
-		if obs != prev {
-			if obs.Mode == "playing" || obs.Mode == "paused" {
-				status.Track = obs.ID
-				status.Mode = obs.Mode
-				since = time.Time{}
-			} else if status.Mode == "playing" {
-				since = time.Now()
-			}
-			prev = obs
-		}
-		for _, v := range events {
-			if v[1] != status.Track {
-				continue
-			}
-			switch v[2] {
-			case "PLAYING":
-				if obs.Mode == "playing" {
-					status.Mode = "playing"
-					since = time.Time{}
-				}
-			case "PAUSED", "STOPPED":
-				since = time.Now()
-			}
-		}
-		if !since.IsZero() && time.Since(since) > 1100*time.Millisecond && time.Since(lastVoice) > 1200*time.Millisecond {
-			if obs.Mode != "playing" {
-				status.Mode = "paused"
-			}
-			since = time.Time{}
-		}
+		monitor.update(&status, obs, events, time.Now(), lastVoice)
 		mu.Unlock()
+	}
+}
+
+type playbackMonitor struct {
+	since time.Time
+	prev  observation
+}
+
+func (m *playbackMonitor) update(s *Status, obs observation, events [][]string, now, lastVoice time.Time) {
+	if obs != m.prev {
+		if obs.Mode == "playing" || obs.Mode == "paused" {
+			s.Track = obs.ID
+			s.Mode = obs.Mode
+			m.since = time.Time{}
+		} else if s.Mode == "playing" {
+			m.since = now
+		}
+		m.prev = obs
+	}
+	for _, v := range events {
+		if v[1] != s.Track {
+			continue
+		}
+		switch v[2] {
+		case "PLAYING":
+			if obs.Mode == "playing" {
+				s.Mode = "playing"
+				m.since = time.Time{}
+			}
+		case "PAUSED", "STOPPED":
+			m.since = now
+		}
+	}
+	if !m.since.IsZero() && now.Sub(m.since) > 1100*time.Millisecond && now.Sub(lastVoice) > 1200*time.Millisecond {
+		if obs.Mode != "playing" {
+			s.Mode = "paused"
+		}
+		m.since = time.Time{}
 	}
 }
 func (c Config) send(cmd string, a Args) error {
@@ -226,13 +234,17 @@ func bridge() {
 	}
 }
 func outputLoop(group string) {
+	tick := time.NewTicker(300 * time.Millisecond)
+	defer tick.Stop()
+	runOutput(group, func() bool { <-tick.C; return true })
+}
+
+func runOutput(group string, next func() bool) {
 	var owner Config
 	var owned, id string
 	var applied uint64
 	first, paused, vol := true, false, -1
-	tick := time.NewTicker(300 * time.Millisecond)
-	defer tick.Stop()
-	for range tick.C {
+	for next() {
 		s := state()
 		c := s.Config
 		if id != "" && owner.Server == c.Server {
