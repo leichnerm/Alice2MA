@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Alice2MA · Music Assistant</title>
+<style>
+:root{color-scheme:dark;--case:#191c1e;--black:#101214;--line:#353a3d;--light:#f5f5ee;--dim:#b1b8bc;--signal:#b8f288;--amber:#ffca81;--ink:#172510;--key:#2b3032}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--black);color:var(--light);font:16px/1.45 system-ui,sans-serif}
+main{width:min(670px,92%);margin:clamp(20px,5vh,58px) auto 60px}
+header,.row,.actions,nav,.line,footer{display:flex;align-items:center;gap:12px}
+header,.row,.actions{justify-content:space-between}
+header{margin-bottom:24px}
+strong{font-size:21px;letter-spacing:-.4px}
+svg{vertical-align:middle;color:var(--signal);margin-right:8px}
+small,p,footer,#net,#result,#feedback{font-size:14px;color:var(--dim)}
+small{display:block;margin-top:3px}
+p{margin:6px 0 20px}
+h1{font-size:clamp(24px,5vw,32px);line-height:1.2;letter-spacing:-.02em;margin:0 0 6px}
+h1,span,b,small,p{overflow-wrap:anywhere;min-width:0}
+section{background:var(--case);border:1px solid var(--line);border-radius:18px;padding:0 clamp(16px,4vw,28px);margin-bottom:16px}
+#route,#setup{padding-block:26px}
+nav{color:var(--signal);font-size:14px;font-weight:600;flex-wrap:wrap;margin-bottom:26px}
+nav i{height:1px;background:currentColor;min-width:20px;flex:1;opacity:.65;position:relative}
+nav i:after{content:"";position:absolute;right:0;top:-3px;border:solid currentColor;border-width:1px 1px 0 0;width:6px;height:6px;transform:rotate(45deg)}
+.row{padding:16px 0;min-height:60px}
+.row+.row,footer,.actions{border-top:1px solid var(--line)}
+input,button{accent-color:var(--signal);font:inherit}
+input[type=url],input[type=password]{width:100%;margin:7px 0 16px;padding:12px 14px;background:var(--black);border:1px solid var(--line);border-radius:9px}
+input[type=checkbox]{width:21px;height:21px;flex:none;margin:0}
+input[role=switch]{appearance:none;width:46px;height:26px;background:var(--key);border-radius:16px}
+input[role=switch]:before{display:block;content:"";width:18px;height:18px;border-radius:50%;margin:4px;background:var(--light)}
+input[role=switch]:checked{background:var(--signal)}
+input[role=switch]:checked:before{transform:translateX(20px);background:var(--ink)}
+input[type=range]{width:35%;height:44px;margin:0 0 0 auto}
+output{min-width:45px;text-align:right}
+button{border:0;border-radius:10px;font-weight:600;background:var(--signal);color:var(--ink);padding:10px 16px;min-height:44px}
+button,input,label{cursor:pointer}
+input[type=url],input[type=password]{cursor:text}
+button.secondary,.arrow{background:var(--key);color:var(--light)}
+button:disabled{opacity:.42;cursor:default}
+button:enabled:hover{filter:brightness(1.13)}
+button:enabled:active{transform:scale(.96)}
+:focus-visible{outline:2px solid var(--signal);outline-offset:3px}
+.arrow{font-size:21px;width:44px;padding:0;flex:none}
+.actions{padding-top:18px;margin-top:14px;flex-wrap:wrap}
+#next{margin-left:auto}
+footer{padding-top:16px;margin-top:20px;flex-wrap:wrap;justify-content:space-between}
+#net{text-align:right}
+.good,#net.good{color:var(--signal)}
+.warn,#net.warn,#feedback,#msg{color:var(--amber)}
+#feedback:empty,#msg:empty{display:none}
+#feedback,#msg{margin-top:12px}
+#steps{display:flex;gap:8px;margin-bottom:28px;padding:0;list-style:none;font-size:14px;color:var(--dim)}
+#steps li{flex:1;border-top:3px solid var(--line);padding-top:9px}
+#steps .done{border-color:var(--signal)}
+#steps [aria-current=step]{color:var(--signal);font-weight:600}
+#services .row{gap:6px;padding:9px 0}
+#services label{min-height:44px;flex:1;min-width:0}
+.rank{color:var(--signal);min-width:17px}
+#setup label.row{justify-content:flex-start}
+#setup .row:has(input:disabled){color:var(--dim)}
+#back{padding-inline:12px}
+@media(max-width:480px){.row,nav,.line{gap:8px}#steps{font-size:14px}#steps li{display:flex;flex-direction:column}#services .row{gap:4px}#back,#next{font-size:14px;padding-inline:10px}.actions{gap:6px}header{margin-bottom:16px}#net{max-width:60%}}
+@media(max-width:440px){
+nav{display:grid;grid-template-columns:1fr 16px 1.4fr 16px 1fr;gap:6px;line-height:1.3}
+nav i{min-width:0}#source{text-align:center}#target{text-align:right}
+.row:has(#edit){display:grid;grid-template-columns:1fr auto}
+.row:has(#edit)>span{display:contents}
+#edit{grid-area:1/2;font-size:14px;padding-inline:10px}
+#serverName,#priority{grid-column:1/-1;margin:0}
+}
+</style>
+<main>
+<header><strong><svg width="26" height="28" viewBox="0 0 26 28" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" aria-hidden="true"><path d="M3 11v6M8 6v16M13 2v24M18 8v12M23 12v4"/></svg>Alice2MA</strong><span id="net">Подключение…</span></header>
+<form id="home" hidden>
+<section id="route">
+<nav aria-label="Маршрут трека"><span>Алиса</span><i></i><span id="source"></span><i></i><span id="target"></span></nav>
+<h1 id="title"></h1><span id="detail"></span><div id="msg" role="status"></div>
+</section>
+<section>
+<label class="row"><span>Передавать музыку<small>Треки выбирает Алиса</small></span><input id="enabled" type="checkbox" role="switch"></label>
+<div class="row"><span>Music Assistant<small id="serverName"></small><small id="priority"></small></span><button type="button" class="secondary" id="edit">Настроить</button></div>
+</section>
+<section>
+<label class="row"><span>Громкость с Миди<small>Уровень 10 соответствует выбранному пределу</small></span><input id="volume" type="checkbox" role="switch"></label>
+<label class="row">Предел громкости<input type="range" min="1" max="100" id="limit"><output id="pct" for="limit"></output></label>
+</section>
+<div class="row"><span id="result" role="status"></span><button id="save" disabled>Сохранить</button></div>
+</form>
+<form id="wizard" hidden>
+<section id="setup">
+<ol id="steps"><li><span>1 </span>Сервер</li><li><span>2 </span>Плееры</li><li><span>3 </span>Сервисы</li></ol>
+<div id="step0">
+<h1 tabindex="-1">Подключите Music Assistant</h1>
+<p>Миди проверит подключение и получит список плееров и музыкальных сервисов.</p>
+<label>Адрес сервера<input id="server" type="url" required placeholder="http://musicassistant.local:8095" spellcheck="false" autocapitalize="off"></label>
+<label>Токен доступа<input id="token" type="password" autocomplete="off" placeholder="Вставьте токен"></label>
+<small id="tokenHint"></small>
+<small>Панель работает по HTTP. Настраивайте её в доверенной домашней сети.</small>
+</div>
+<div id="step1" hidden>
+<h1 tabindex="-1">Где слушать музыку?</h1>
+<p>Для синхронного звука выберите группу Music Assistant. Отдельные плееры запускаются независимо.</p>
+<div id="players"></div><small id="selected"></small>
+</div>
+<div id="step2" hidden>
+<h1 tabindex="-1">Где искать треки?</h1>
+<p>Поставьте любимый сервис первым. Если запись не найдётся или не запустится, Миди попробует следующий включённый сервис.</p>
+<div id="services"></div>
+<p>Яндекс Музыка определяет, что выбрала Алиса, даже если вы отключите её для воспроизведения.</p>
+<small id="summary"></small>
+</div>
+<div id="feedback" role="alert"></div>
+<div class="actions"><button id="back" class="secondary" type="button">Назад</button><button id="next">Проверить связь</button></div>
+</section>
+</form>
+<footer hidden id="health"><span id="luna"></span><span id="quiet"></span><span id="vol"></span></footer>
+</main>
+<script>
+const $=id=>document.getElementById(id),put=(id,v)=>$(id).textContent=v
+const node=(tag,text='',cls='')=>{let n=document.createElement(tag);n.textContent=text;n.className=cls;return n}
+let live,draft,inventory,step=0,dirty=false,busy=false,order=[],pending=false
+const names=(v,ids)=>ids.map(id=>v.Players?.find(p=>p.ID===id)?.Name||'Плеер недоступен').join(', ')
+function light(id,ok,text){put(id,(ok?'● ':'○ ')+text);$(id).className=ok?'good':'warn'}
+async function post(path,data){
+ const r=await fetch(path,{method:'POST',headers:{'X-Midi':'1','Content-Type':'application/json'},body:JSON.stringify(data)})
+ if(!r.ok)throw Error((await r.text()).trim()||'Не удалось сохранить')
+ if(path==='/probe')return r.json()
+}
+function render(s){
+ const c=s.Config
+ if(!draft||!step)light('net',s.Online,s.Online?'Music Assistant в сети':c.Server?'Нет связи с Music Assistant':'Первая настройка')
+ light('luna',s.Luna,'Luna');light('quiet',s.Quiet,s.Quiet?'Музыка на Миди заглушена':'Локальный звук включён')
+ put('vol',s.Volume>=0?'Миди · '+s.Volume+'%':'Громкость недоступна')
+ if(!c.Server){if(!draft)openSetup();return}
+ if(draft)return
+ $('home').hidden=$('health').hidden=false
+ const sources=c.Order.map(d=>s.Services?.[d]||d)
+ put('source',c.Enabled&&s.Source||'Music Assistant');put('target',names(s,c.Outputs))
+ put('title',!c.Enabled?'Передача выключена':!s.Quiet?'Нужна настройка Миди':s.Mode==='paused'?'Пауза':s.Title||'Жду выбора Алисы')
+ put('detail',!c.Enabled?'Плеерами можно управлять в Music Assistant':!s.Quiet?'Локальный звук включён':s.Artist?(s.Mode==='paused'?s.Title+' · ':'')+s.Artist:'Скажите «Алиса, включи музыку»')
+ put('msg',c.Enabled&&!s.Quiet?'Передача начнётся после включения режима тишины. Если установлен загрузочный скрипт, перезагрузите Миди.':!s.Online?'Проверьте сервер и токен.':c.Enabled?s.Message:'')
+ put('serverName',c.Server);put('priority',sources.join(' → '))
+ if(!dirty){$('enabled').checked=c.Enabled;$('volume').checked=c.Volume;$('limit').value=c.Limit;levels()}
+}
+async function refresh(){
+ if(pending)return
+ pending=true
+ try{let r=await fetch('/status');if(!r.ok)throw Error();live=await r.json();render(live)}
+ catch{light('net',false,'Нет связи с Миди')}finally{pending=false}
+}
+function levels(){$('limit').disabled=!$('volume').checked;put('pct',$('limit').value+'%')}
+function options(){return {Enabled:$('enabled').checked,Volume:$('volume').checked,Limit:+$('limit').value}}
+$('home').oninput=()=>{levels();dirty=true;$('save').disabled=false;put('result','Есть изменения')}
+async function save(c){
+ await post('/config',c)
+ dirty=false;draft=null;$('token').value='';$('wizard').hidden=true
+ $('save').disabled=true;put('result','Сохранено');if(pending){while(pending)await new Promise(r=>setTimeout(r,50))}
+ await refresh()
+}
+$('home').onsubmit=async e=>{
+ e.preventDefault();$('save').disabled=true
+ try{await save({...live.Config,...options()})}catch(err){put('result',err.message);$('save').disabled=false}
+}
+function hint(){
+ const same=live.Config.Server&&$('server').value.trim().replace(/\/+$/,'')===live.Config.Server
+ put('tokenHint',same?'Оставьте поле пустым, чтобы использовать сохранённый токен.':'Создайте токен в профиле пользователя Music Assistant и скопируйте его сюда.')
+ $('token').required=!same
+}
+$('server').oninput=()=>{$('token').value='';hint()}
+function openSetup(){
+ draft={...live.Config,...(live.Config.Server?options():{Enabled:true}),Outputs:[...(live.Config.Outputs||[])],Order:[...(live.Config.Order||[])]}
+ $('server').value=draft.Server;$('token').value='';hint()
+ $('home').hidden=$('health').hidden=true;$('wizard').hidden=false
+ show(0)
+}
+$('edit').onclick=openSetup
+function show(n){
+ step=n;put('feedback','')
+ Array.from($('steps').children).forEach((li,i)=>{
+ $('step'+i).hidden=i!==n;li.classList.toggle('done',i<=n);li.setAttribute('aria-current',i===n?'step':'false')
+ })
+ $('back').hidden=!n&&!live.Config.Server;put('back',n?'Назад':'Отмена')
+ put('next',['Проверить связь','Далее',draft.Enabled?'Сохранить и включить':'Сохранить'][n])
+ if(n===1)players()
+ if(n>0)light('net',true,'Music Assistant в сети')
+ if(n===2){
+ if(live.Config.Enabled)put('next','Сохранить')
+ services()
+ }
+ $('step'+n).querySelector('h1').focus()
+}
+$('back').onclick=()=>{
+ if(step)return show(step-1)
+ draft=null;$('token').value='';$('wizard').hidden=true;render(live)
+}
+function players(){
+ const list=inventory.Players||[],box=$('players')
+ box.replaceChildren()
+ const keys=p=>[p.ID,...(p.Members||[])]
+ const selected=list.filter(p=>draft.Outputs.includes(p.ID))
+ for(const p of list){
+ const row=node('label','','row'),input=node('input'),label=node('span',p.Name)
+ input.type='checkbox';input.checked=draft.Outputs.includes(p.ID)
+ input.disabled=!input.checked&&selected.some(other=>keys(other).some(id=>keys(p).includes(id)))
+ label.append(node('small',input.disabled?'Уже входит в выбранный маршрут':p.Type==='group'?'Группа Music Assistant':'Плеер'))
+ input.onchange=()=>{
+ draft.Outputs=input.checked?[...draft.Outputs,p.ID]:draft.Outputs.filter(id=>id!==p.ID)
+ players();box.querySelectorAll('input')[list.indexOf(p)].focus()
+ }
+ row.append(input,label);box.append(row)
+ }
+ put('selected',list.length?(selected.length?'Выбрано — '+names(inventory,draft.Outputs):'Выберите хотя бы один выход.'):'Нет доступных выходов. Включите плеер и повторите проверку на первом шаге.')
+}
+function services(focus){
+ const box=$('services');box.replaceChildren()
+ let rank=0
+ order.forEach((id,i)=>{
+ const name=inventory.Services[id],row=node('div','','row'),label=node('label','','line'),input=node('input')
+ input.type='checkbox';input.checked=draft.Order.includes(id)
+ input.onchange=()=>{draft.Order=input.checked?[...draft.Order,id]:draft.Order.filter(v=>v!==id);services([i,0])}
+ row.append(node('span',input.checked?String(++rank):'','rank'))
+ label.append(input,node('span',name));row.append(label)
+ for(const d of [-1,1]){
+ const btn=node('button',d<0?'↑':'↓','arrow');btn.type='button';btn.disabled=!order[i+d]
+ btn.setAttribute('aria-label',(d<0?'Поднять ':'Опустить ')+name)
+ btn.onclick=()=>{[order[i],order[i+d]]=[order[i+d],order[i]];services([i+d,d<0?1:2])}
+ row.append(btn)
+ }
+ box.append(row)
+ })
+ draft.Order=order.filter(x=>draft.Order.includes(x))
+ put('summary',names(inventory,draft.Outputs)+' · '+(draft.Order.map(x=>inventory.Services[x]).join(' → ')||'Выберите сервис')+(draft.Enabled?'. При запуске трека очередь выбранных плееров заменится.':''))
+ if(focus){const controls=box.children[focus[0]].querySelectorAll('input,button');(controls[focus[1]].disabled?controls[0]:controls[focus[1]]).focus()}
+}
+$('wizard').onsubmit=async e=>{
+ e.preventDefault();if(busy)return
+ busy=true;$('next').disabled=$('back').disabled=true
+
+ try{
+ if(!step){
+ put('feedback','Проверяем подключение…')
+ const server=$('server').value.trim().replace(/\/+$/,'')
+ $('token').disabled=$('server').disabled=true
+ inventory=await post('/probe',{Server:server,Token:$('token').value})
+ if(draft.Server&&server!==draft.Server){draft.Outputs=[];draft.Order=[]}
+ draft.Server=server
+ draft.Outputs=draft.Outputs.filter(id=>inventory.Players?.some(p=>p.ID===id))
+ const ids=Object.keys(inventory.Services)
+ draft.Order=(draft.Order.length?draft.Order:['tidal','yandex_music']).filter(x=>ids.includes(x))
+ order=[...new Set([...draft.Order,...ids])]
+ show(1)
+ }else if(step===1){
+ if(!draft.Outputs.length)throw Error('Выберите плеер или группу.')
+ show(2)
+ }else{
+ if(!draft.Order.length)throw Error('Включите хотя бы один сервис.')
+ put('feedback','Сохраняем настройки…')
+ await save({...draft,Token:$('token').value})
+ }
+ }catch(err){put('feedback',err.message)}finally{
+ busy=false;$('next').disabled=$('back').disabled=$('token').disabled=$('server').disabled=false
+ }
+}
+refresh();setInterval(refresh,3000)
+</script></html>

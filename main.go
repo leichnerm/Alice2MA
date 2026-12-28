@@ -1,0 +1,332 @@
+package main
+
+import (
+	"crypto/subtle"
+	_ "embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+)
+
+//go:embed index.html
+var page []byte
+
+const dir = "/data/midi-wiim"
+
+type Status struct {
+	Config Config
+	Inventory
+	Revision                                    int
+	Track, Title, Artist, Source, Message, Mode string
+	Volume                                      int
+	Luna, Quiet, Online                         bool
+}
+
+var mu sync.Mutex
+var status = Status{Mode: "idle", Volume: -1}
+var lastVoice time.Time
+
+func state() Status   { mu.Lock(); defer mu.Unlock(); return status }
+func note(msg string) { mu.Lock(); status.Message = msg; mu.Unlock() }
+func discover() {
+	for {
+		s := state()
+		if s.Config.token != "" {
+			v, e := inventory(s.Config)
+			mu.Lock()
+			if status.Revision == s.Revision {
+				status.Online = e == nil
+				if e == nil {
+					status.Inventory = v
+				}
+			}
+			mu.Unlock()
+		}
+		time.Sleep(30 * time.Second)
+	}
+}
+func serve(password string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'")
+		user, p, ok := r.BasicAuth()
+		if !ok || user != "midi" || subtle.ConstantTimeCompare([]byte(p), []byte(password)) != 1 {
+			w.Header().Set("WWW-Authenticate", `Basic realm="Alice2MA"`)
+			http.Error(w, "Войдите в панель", 401)
+			return
+		}
+		switch r.Method + " " + r.URL.Path {
+		case "GET /":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.Write(page)
+		case "GET /status":
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode(state())
+		case "POST /config", "POST /probe":
+			configure(w, r)
+		default:
+			http.NotFound(w, r)
+		}
+	}
+}
+func observe() {
+	var t tail
+	var since time.Time
+	var prev observation
+	var last os.FileInfo
+	var obs observation
+	for range time.Tick(250 * time.Millisecond) {
+		info, e := os.Stat(snapshot)
+		if e == nil && info.Size() < 262144 && (last == nil || last.ModTime() != info.ModTime() || last.Size() != info.Size()) {
+			if b, err := os.ReadFile(snapshot); err == nil {
+				obs = parse(b)
+				last = info
+			}
+		}
+		events := t.read()
+		mu.Lock()
+		if obs != prev {
+			if obs.Mode == "playing" || obs.Mode == "paused" {
+				status.Track = obs.ID
+				status.Mode = obs.Mode
+				since = time.Time{}
+			} else if status.Mode == "playing" {
+				since = time.Now()
+			}
+			prev = obs
+		}
+		for _, v := range events {
+			if v[1] != status.Track {
+				continue
+			}
+			switch v[2] {
+			case "PLAYING":
+				if obs.Mode == "playing" {
+					status.Mode = "playing"
+					since = time.Time{}
+				}
+			case "PAUSED", "STOPPED":
+				since = time.Now()
+			}
+		}
+		if !since.IsZero() && time.Since(since) > 1100*time.Millisecond && time.Since(lastVoice) > 1200*time.Millisecond {
+			if obs.Mode != "playing" {
+				status.Mode = "paused"
+			}
+			since = time.Time{}
+		}
+		mu.Unlock()
+	}
+}
+func (c Config) send(cmd string, a Args) error {
+	m, e := c.dial()
+	if e != nil {
+		return e
+	}
+	defer m.conn.Close()
+	return m.call(cmd, a, nil)
+}
+func still(s Status) bool {
+	v := state()
+	return v.Revision == s.Revision && v.Mode == "playing" && v.Track == s.Track && v.Quiet
+}
+func (c Config) play(group string, s Status, first bool) (Selection, error) {
+	order := c.Order
+	for len(order) > 0 {
+		sel, e := c.resolve(s.Track, order)
+		if e != nil {
+			return sel, e
+		}
+		order = order[slices.Index(order, sel.Domain)+1:]
+		if first {
+			if q, err := c.queue(group); err == nil && q.playing(sel.URI) {
+				return sel, nil
+			}
+			first = false
+		}
+		if !still(s) {
+			return sel, errors.New("отменено")
+		}
+		e = c.send("player_queues/play_media", Args{"queue_id": group, "media": sel.URI, "option": "replace", "radio_mode": false, "shuffle": false})
+		if e != nil {
+			continue
+		}
+		for n := 0; n < 8; n++ {
+			time.Sleep(650 * time.Millisecond)
+			if !still(s) {
+				return sel, nil
+			}
+			q, err := c.queue(group)
+			if err != nil || q.playing(sel.URI) {
+				return sel, nil
+			}
+			if n == 7 && (q.State != "idle" || q.Active && !q.matches(sel.URI)) {
+				return sel, nil
+			}
+		}
+	}
+	return Selection{}, errors.New("нет доступной записи")
+}
+func bridge() {
+	done := make(chan string)
+	running := map[string]bool{}
+	tick := time.NewTicker(300 * time.Millisecond)
+	for {
+		select {
+		case key := <-done:
+			delete(running, key)
+		case <-tick.C:
+			s := state()
+			if !s.Config.Enabled || !s.Quiet {
+				continue
+			}
+			for _, key := range s.Config.Outputs {
+				if !running[key] {
+					running[key] = true
+					go func() { outputLoop(key); done <- key }()
+				}
+			}
+		}
+	}
+}
+func outputLoop(group string) {
+	var owner Config
+	var owned, id string
+	first, paused, vol := true, false, -1
+	tick := time.NewTicker(300 * time.Millisecond)
+	defer tick.Stop()
+	for range tick.C {
+		s := state()
+		c := s.Config
+		if id != "" && owner.Server == c.Server {
+			owner.token = c.token
+		}
+		removed := !c.Enabled || !s.Quiet || !slices.Contains(c.Outputs, group) || id != "" && owner.Server != c.Server
+		if removed || s.Mode != "playing" {
+			if id != "" && !paused {
+				q, e := owner.queue(group)
+				if e != nil {
+					note("Не удалось проверить очередь перед паузой")
+					time.Sleep(time.Second)
+					continue
+				}
+				if !removed && state().Mode == "playing" {
+					continue
+				}
+				if !q.matches(owned) {
+					note("В очереди другая запись. Пауза не отправлена")
+					id = ""
+				} else {
+					if owner.send("player_queues/pause", Args{"queue_id": group}) != nil {
+						note("Не удалось поставить плеер на паузу")
+						time.Sleep(time.Second)
+						continue
+					}
+					paused = true
+					note("Пауза")
+				}
+			}
+			if removed {
+				return
+			}
+			continue
+		}
+		if id != s.Track {
+			note("Подбор записи…")
+			sel, e := c.play(group, s, first)
+			if e != nil {
+				if still(s) {
+					note("Нет совпадения или плеер недоступен. Повтор через 8 с")
+					for n := 0; n < 26 && still(s); n++ {
+						time.Sleep(300 * time.Millisecond)
+					}
+				}
+				continue
+			}
+			first = false
+			owner = c
+			owned = sel.URI
+			id = s.Track
+			vol = s.Volume
+			paused = false
+			mu.Lock()
+			status.Title = sel.Title
+			status.Artist = sel.Artist
+			status.Source = sel.Source
+			status.Message = ""
+			mu.Unlock()
+		} else if paused {
+			q, e := c.queue(group)
+			if e != nil {
+				time.Sleep(time.Second)
+				continue
+			}
+			if !q.matches(owned) {
+				id = ""
+				continue
+			}
+			if !still(s) {
+				continue
+			}
+			if c.send("player_queues/play", Args{"queue_id": group}) != nil {
+				note("Не удалось продолжить")
+				time.Sleep(time.Second)
+				continue
+			}
+			paused = false
+			note("Воспроизведение продолжено")
+		}
+		if !c.Volume || vol < 0 {
+			vol = s.Volume
+		}
+		if c.Volume && s.Volume >= 0 && s.Volume != vol && still(s) {
+			if c.send("players/cmd/volume_set", Args{"player_id": group, "volume_level": scaled(s.Volume, c.Limit)}) == nil {
+				vol = s.Volume
+			} else {
+				note("Ошибка громкости")
+				time.Sleep(time.Second)
+			}
+		}
+	}
+}
+func main() {
+	password := initPanel()
+	if len(os.Args) == 3 && os.Args[1] == "check" && digits.MatchString(os.Args[2]) {
+		c := state().Config
+		sel, e := c.resolve(os.Args[2], c.Order)
+		fmt.Println("Источник", sel.Source, "ошибка", e)
+		for _, key := range c.Outputs {
+			q, err := c.queue(key)
+			fmt.Println("Совпадение с очередью", err == nil && q.playing(sel.URI))
+		}
+		return
+	}
+	if len(password) < 16 {
+		log.Fatal("password missing")
+	}
+	go discover()
+	go observe()
+	go speech()
+	go bridge()
+	go func() {
+		for {
+			cfg, _ := os.ReadFile("/system/vendor/quasar/quasar.cfg")
+			v := logical(volume())
+			mu.Lock()
+			status.Volume = v
+			status.Quiet = strings.Count(string(cfg), "midi_wiim_silence mute=true") == 3
+			mu.Unlock()
+			time.Sleep(time.Second)
+		}
+	}()
+	srv := http.Server{Addr: ":8077", Handler: serve(password), ReadHeaderTimeout: 4 * time.Second, ReadTimeout: 8 * time.Second, WriteTimeout: 65 * time.Second}
+	log.Fatal(srv.ListenAndServe())
+}

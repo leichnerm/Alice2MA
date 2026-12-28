@@ -1,0 +1,13 @@
+id = "midi.wiim"
+name = "Alice2MA"
+version = "0.2.1"
+description = "Передача выбора Алисы в Music Assistant"
+entry = "bin/bridge"
+permissions = ["exec","ipc.speech"]
+[launch]
+kind = "binary"
+mode = "service"
+path = "bin/bridge"
+[compatibility]
+models = ["cucumber","yandexmidi"]
+features = []

@@ -1,0 +1,11 @@
+#!/bin/sh
+# midi.wiim v1 - use only with the verified Quasar build
+[ "$1" = start ] || exit 0
+root=/data/midi-wiim
+cfg=/system/vendor/quasar/quasar.cfg
+[ -x /data/yam/share/luna/plugins/midi.wiim/bin/bridge ] || exit 0
+[ -x /data/yam/bin/luna ] || exit 0
+[ -f "$root/config.json" ] && grep -q '"Enabled":true' "$root/config.json" || exit 0
+[ "$(sha256sum "$cfg" | cut -d' ' -f1)" = 1634ca435ffed3eef7f3508c2ab8228324721af3fad04e6398c3db8fc3e7445f ] || exit 0
+[ "$(sha256sum "$root/quiet.cfg" | cut -d' ' -f1)" = 0ec106cd97e0c25322fa1e22ce8a45ae9c7a69add1efdd1f646f344ff47807ef ] || exit 0
+mount -o bind "$root/quiet.cfg" "$cfg"

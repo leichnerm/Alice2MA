@@ -1,0 +1,250 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/gorilla/websocket"
+)
+
+type Args = map[string]any
+type MA struct {
+	conn   *websocket.Conn
+	serial int
+}
+
+func (cfg Config) dial() (*MA, error) {
+	if cfg.token == "" {
+		return nil, errors.New("нет токена")
+	}
+	d := websocket.Dialer{HandshakeTimeout: 4 * time.Second}
+	c, _, e := d.Dial("ws"+strings.TrimPrefix(cfg.Server, "http")+"/ws", http.Header{})
+	if e != nil {
+		return nil, e
+	}
+	m := &MA{conn: c}
+	c.SetReadLimit(8 << 20)
+	e = m.call("auth", Args{"token": cfg.token}, nil)
+	if e != nil {
+		c.Close()
+		return nil, e
+	}
+	return m, nil
+}
+func (m *MA) call(command string, args Args, out any) error {
+	m.serial++
+	id := fmt.Sprint(m.serial)
+	m.conn.SetWriteDeadline(time.Now().Add(3 * time.Second))
+	if e := m.conn.WriteJSON(Args{"message_id": id, "command": command, "args": args}); e != nil {
+		return e
+	}
+	m.conn.SetReadDeadline(time.Now().Add(12 * time.Second))
+	for {
+		var r struct {
+			ID     string `json:"message_id"`
+			Result json.RawMessage
+			Error  *int `json:"error_code"`
+		}
+		if e := m.conn.ReadJSON(&r); e != nil {
+			return e
+		}
+		if r.ID != id {
+			continue
+		}
+		if r.Error != nil {
+			return fmt.Errorf("%s (%d)", command, *r.Error)
+		}
+		if out == nil {
+			return nil
+		}
+		return json.Unmarshal(r.Result, out)
+	}
+}
+
+type Player struct {
+	ID         string `json:"player_id"`
+	Name, Type string
+	Enabled    bool
+	Members    []string `json:"group_members"`
+	Available  bool
+	Provider   string
+	Source     string               `json:"active_source"`
+	State      string               `json:"playback_state"`
+	Media      struct{ URI string } `json:"current_media"`
+}
+
+func (m *MA) players() ([]Player, error) {
+	var p []Player
+	e := m.call("players/all", Args{}, &p)
+	return p, e
+}
+
+type Track struct {
+	Name, Version, URI string
+	Duration           float64
+	Artists            []struct{ Name string }
+	Mappings           []struct {
+		Domain    string `json:"provider_domain"`
+		Instance  string `json:"provider_instance"`
+		ID        string `json:"item_id"`
+		Available bool
+	} `json:"provider_mappings"`
+}
+
+func (t Track) artist() string {
+	a := []string{}
+	for _, v := range t.Artists {
+		a = append(a, v.Name)
+	}
+	return strings.Join(a, ", ")
+}
+func (t Track) available(domain string) bool {
+	for _, v := range t.Mappings {
+		if v.Domain == domain && v.Available {
+			return true
+		}
+	}
+	return false
+}
+func norm(s string) string {
+	return strings.Join(strings.FieldsFunc(strings.ReplaceAll(strings.ToLower(s), "ё", "е"), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsNumber(r) }), " ")
+}
+func best(t Track, items []Track, domain string) string {
+	name := norm(t.Name + " " + t.Version)
+	artist := norm(t.artist())
+	if name == "" || artist == "" || t.Duration <= 0 {
+		return ""
+	}
+	var uri string
+	gap := 4.0
+	for _, v := range items {
+		diff := v.Duration - t.Duration
+		if diff < 0 {
+			diff = -diff
+		}
+		if diff <= 3 && diff < gap && v.available(domain) && norm(v.Name+" "+v.Version) == name && norm(v.artist()) == artist && v.URI != "" {
+			uri = v.URI
+			for _, mp := range v.Mappings {
+				if mp.Domain == domain && mp.Available && mp.Instance != "" && mp.ID != "" {
+					uri = mp.Instance + "://track/" + mp.ID
+					break
+				}
+			}
+			gap = diff
+		}
+	}
+	return uri
+}
+
+type Selection struct{ Title, Artist, Source, URI, Domain string }
+
+func (c Config) resolve(id string, order []string) (Selection, error) {
+	var s Selection
+	m, e := c.dial()
+	if e != nil {
+		return s, e
+	}
+	defer m.conn.Close()
+	ps, e := m.providers()
+	if e != nil {
+		return s, e
+	}
+	byDomain := map[string]Provider{}
+	for _, p := range ps {
+		byDomain[p.Domain] = p
+	}
+	y := byDomain["yandex_music"].ID
+	if y == "" {
+		return s, errors.New("нет Яндекс Музыки")
+	}
+	original := y + "://track/" + id
+	var t Track
+	if e = m.call("music/item_by_uri", Args{"uri": original}, &t); e != nil {
+		return s, e
+	}
+	s.Artist = t.artist()
+	s.Title = t.Name
+	for i, d := range order {
+		p, ok := byDomain[d]
+		if !ok {
+			continue
+		}
+		s.Source = p.label()
+		s.Domain = d
+		if d == "yandex_music" {
+			if t.available(d) {
+				s.URI = original
+				return s, nil
+			}
+			continue
+		}
+		var r struct{ Tracks []Track }
+		e = m.call("music/search", Args{"search_query": t.artist() + " " + t.Name, "media_types": []string{"track"}, "providers": []string{d}, "limit": 15}, &r)
+		if e != nil {
+			if i+1 < len(order) {
+				return c.resolve(id, order[i+1:])
+			}
+			return s, e
+		}
+		if s.URI = best(t, r.Tracks, d); s.URI != "" {
+			return s, nil
+		}
+	}
+	return s, errors.New("нет совпадения")
+}
+
+type Queue struct {
+	State   string
+	Active  bool
+	Current struct {
+		Item   Track `json:"media_item"`
+		Stream struct {
+			Provider string
+			ID       string `json:"item_id"`
+		} `json:"streamdetails"`
+	} `json:"current_item"`
+}
+
+func (c Config) queue(group string) (Queue, error) {
+	var q Queue
+	m, e := c.dial()
+	if e != nil {
+		return q, e
+	}
+	defer m.conn.Close()
+	e = m.call("player_queues/get", Args{"queue_id": group}, &q)
+	return q, e
+}
+
+// Music Assistant can replace a provider URI with a library URI during enqueue.
+func (q Queue) matches(uri string) bool {
+	provider, id, ok := strings.Cut(uri, "://track/")
+	if !ok || provider == "" || id == "" {
+		return false
+	}
+	item := q.Current.Item
+	if item.URI == uri {
+		return true
+	}
+	if !strings.HasPrefix(item.URI, "library://track/") && item.URI != "" {
+		return false
+	}
+	stream := q.Current.Stream
+	if stream.Provider == provider && stream.ID == id {
+		return true
+	}
+	for _, m := range item.Mappings {
+		if m.ID == id && (provider == m.Instance || provider == m.Domain) {
+			return true
+		}
+	}
+	return false
+}
+func (q Queue) playing(uri string) bool {
+	return q.Active && q.State == "playing" && q.matches(uri)
+}
