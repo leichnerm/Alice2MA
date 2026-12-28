@@ -162,7 +162,7 @@ func (c Config) resolve(id string, order []string) (Selection, error) {
 	}
 	y := byDomain["yandex_music"].ID
 	if y == "" {
-		return s, errors.New("нет Яндекс Музыки")
+		return s, errors.New(missingService)
 	}
 	original := y + "://track/" + id
 	var t Track
@@ -176,7 +176,7 @@ func (c Config) resolve(id string, order []string) (Selection, error) {
 		if !ok {
 			continue
 		}
-		s.Source = p.label()
+		s.Source = p.Name
 		s.Domain = d
 		if d == "yandex_music" {
 			if t.available(d) {
