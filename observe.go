@@ -81,7 +81,7 @@ func parse(b []byte) observation {
 	return observation{Mode: "unknown"}
 }
 
-var transition = regexp.MustCompile(`audio stream=([0-9]+) [^\]]*\].*switchUserState from [A-Z_]+ to (PAUSED|PLAYING|STOPPED)`)
+var transition = regexp.MustCompile(`audio stream=([0-9]+) [^\]\r\n]*\].*switchUserState from [A-Z_]+ to (PAUSED|PLAYING|STOPPED)`)
 
 type tail struct {
 	file    os.FileInfo
@@ -89,8 +89,8 @@ type tail struct {
 	partial string
 }
 
-func (t *tail) read() [][]string {
-	f, e := os.Open(journal)
+func (t *tail) read(path string) [][]string {
+	f, e := os.Open(path)
 	if e != nil {
 		return nil
 	}

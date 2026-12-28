@@ -1,0 +1,61 @@
+name: CI
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  go:
+    name: Go checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - run: |
+          go mod tidy
+          git diff --exit-code -- go.mod go.sum
+          files=$(gofmt -l .)
+          if [ -n "$files" ]; then echo "$files"; exit 1; fi
+          go vet ./...
+      - run: go test -race -shuffle=on -count=2 -timeout=3m -cover ./...
+      - run: go test -run='^$' -fuzz='^FuzzQuasar$' -fuzztime=15s .
+  arm:
+    name: Station builds
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - run: |
+          export CGO_ENABLED=0 GOOS=linux
+          GOARCH=arm64 go build -trimpath -o /tmp/bridge-arm64 .
+          GOARCH=arm GOARM=7 go build -trimpath -o /tmp/bridge-armv7 .
+  shell:
+    name: BusyBox recovery
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - run: |
+          for f in *.sh S96alice2ma tests/*.sh; do sh -n "$f"; done
+          sh tests/uninstall.sh
