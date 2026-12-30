@@ -11,11 +11,12 @@ import (
 // from the selected service. Never infer the next song from a search rank.
 type albumSong struct{ id, uri, title, artist string }
 type albumQueue struct {
-	songs         []albumSong
-	index         int
-	poll, stalled time.Time
-	position      float64
-	firstKey      string
+	songs          []albumSong
+	index          int
+	poll, stalled  time.Time
+	position       float64
+	firstKey       string
+	domain, source string
 }
 
 func (m *MA) listing(ref albumRef) []Track {
@@ -204,6 +205,12 @@ func (a *albumQueue) clearAfterFailure(c Config, group string, s Status) bool {
 		return false
 	}
 	defer m.conn.Close()
+	return a.verify(m, group) && still(s) && m.call("player_queues/clear", Args{"queue_id": group}, nil) == nil
+}
+func (a *albumQueue) verify(m *MA, group string) bool {
+	if a.firstKey == "" {
+		return false
+	}
 	var items []queueItem
 	if m.call("player_queues/items", Args{"queue_id": group, "limit": len(a.songs) + 1}, &items) != nil ||
 		len(items) != len(a.songs) || items[0].Key != a.firstKey {
@@ -214,5 +221,5 @@ func (a *albumQueue) clearAfterFailure(c Config, group string, s Status) bool {
 			return false
 		}
 	}
-	return still(s) && m.call("player_queues/clear", Args{"queue_id": group}, nil) == nil
+	return true
 }

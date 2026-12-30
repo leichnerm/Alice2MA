@@ -26,6 +26,7 @@ var logo []byte
 const dir = "/data/alice2ma"
 
 type Status struct {
+	Events               []string
 	Config               Config
 	CanSeparate, CanSync bool
 	StationError         string
@@ -40,6 +41,7 @@ type Status struct {
 	album                                       bool
 	nextTrack                                   string
 	ended                                       bool
+	observationPending                          bool
 	prepared                                    Selection
 	preparedRevision                            int
 	adjustment, baseline                        uint64
@@ -142,6 +144,7 @@ type playbackMonitor struct {
 }
 
 func (m *playbackMonitor) update(s *Status, obs observation, events [][]string, now, lastVoice time.Time) {
+	s.observationPending = obs.Mode != "playing"
 	if obs != m.prev {
 		if obs.Mode == "playing" || obs.Mode == "paused" {
 			s.album, s.nextTrack = obs.Album, obs.Next
@@ -190,6 +193,9 @@ func still(s Status) bool {
 // Interrupt read-only lookups on a skip or stop. Once a playback command
 // is sent, keep its response so the output loop knows which track to pause.
 func (m *MA) lookup(s Status, order []string) (Selection, error) {
+	return m.lookupWithAlbum(s, order, s.album)
+}
+func (m *MA) lookupWithAlbum(s Status, order []string, plan bool) (Selection, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan struct{})
@@ -213,7 +219,7 @@ func (m *MA) lookup(s Status, order []string) (Selection, error) {
 		}
 	}()
 	sel, err := m.resolve(s.Track, order)
-	if err == nil && s.album {
+	if err == nil && plan {
 		// Album lookups are optional. A timeout must not poison the socket
 		// that can still start the single selected song.
 		ctx, stop := context.WithTimeout(ctx, 4*time.Second)
@@ -303,29 +309,12 @@ func (c Config) play(group string, s Status, first bool, previous string, h *han
 			}
 			continue
 		}
-		for n := 0; n < 8; n++ {
-			delay := 700 * time.Millisecond
-			if n == 0 {
-				delay = 150 * time.Millisecond
-			}
-			for delay > 0 {
-				time.Sleep(min(delay, 100*time.Millisecond))
-				if !still(s) {
-					return sel, nil
-				}
-				delay -= 100 * time.Millisecond
-			}
-			q, err := m.queue(group)
-			if sel.album != nil && sel.album.owns(q) && q.Index == 0 {
+		if sel.album != nil {
+			if q, err := m.queue(group); err == nil && sel.album.owns(q) && q.Index == 0 {
 				sel.album.firstKey = q.Current.Key
 			}
-			if err != nil || q.playing(sel.URI) {
-				return sel, nil
-			}
-			if n == 7 && (q.State != "idle" || q.Active && !q.matches(sel.URI)) {
-				return sel, nil
-			}
 		}
+		return sel, nil
 	}
 	return Selection{}, errors.New("нет доступной записи")
 }
@@ -358,6 +347,11 @@ func outputLoop(group string) {
 }
 
 func runOutput(group string, next func() bool) {
+	runOutputClock(group, next, time.Now)
+}
+func runOutputClock(group string, next func() bool, clock func() time.Time) {
+	var watch playbackWatch
+	var selected Selection
 	var pending handoff
 	var album *albumQueue
 	var owner Config
@@ -424,8 +418,11 @@ func runOutput(group string, next func() bool) {
 			case albumAdvanced:
 				song := album.songs[album.index]
 				id, owned = song.id, song.uri
+				selected.Title, selected.Artist, selected.URI = song.title, song.artist, song.uri
+				selected.Domain, selected.Source = album.domain, album.source
+				watch.start(s, selected)
 				mu.Lock()
-				status.Title, status.Artist = song.title, song.artist
+				status.Title, status.Artist, status.Source = song.title, song.artist, selected.Source
 				mu.Unlock()
 				continue
 			case albumDetached:
@@ -468,6 +465,11 @@ func runOutput(group string, next func() bool) {
 			}
 			pending = transition
 			album = sel.album
+			if album != nil {
+				album.domain, album.source = sel.Domain, sel.Source
+			}
+			selected = sel
+			watch.start(s, sel)
 			first = false
 			owner = c
 			owned = sel.URI
@@ -501,7 +503,18 @@ func runOutput(group string, next func() bool) {
 			paused = false
 			pending.deadline = time.Now().Add(18 * time.Second)
 			pending.idleSince = time.Time{}
+			watch.start(s, selected)
 			note("Воспроизведение продолжено")
+		}
+		if !changed && !retry && pending.previous == "" && owned != "" && id == s.Track {
+			watch.check(group, s, clock())
+			if watch.sel.URI != "" && (watch.sel.URI != owned || watch.sel.album != album) {
+				selected = watch.sel
+				owned, album = selected.URI, selected.album
+				mu.Lock()
+				status.Source = selected.Source
+				mu.Unlock()
+			}
 		}
 		current := state()
 		if current.Revision != s.Revision || current.Track != s.Track || !still(current) {
