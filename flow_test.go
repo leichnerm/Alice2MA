@@ -22,7 +22,7 @@ func fakeAssistantWithHook(t *testing.T, reply func(string, Args) any, hook func
 	t.Helper()
 	return fakeServer(t, reply, hook, nil)
 }
-func fakeServer(t *testing.T, reply func(string, Args) any, hook func(string), item func(string) any) Config {
+func fakeServer(t *testing.T, reply func(string, Args) any, hook func(string), item func(string) any, extra ...Provider) Config {
 	t.Helper()
 	old, dir := state(), root
 	root = t.TempDir()
@@ -56,11 +56,11 @@ func fakeServer(t *testing.T, reply func(string, Args) any, hook func(string), i
 					resp["result"] = true
 				}
 			case "providers":
-				resp["result"] = []Provider{
+				resp["result"] = append([]Provider{
 					{ID: "ya", Domain: "yandex_music", Type: "music", Available: true},
 					{ID: "no-search", Domain: "unsupported", Type: "music", Available: true},
 					{ID: "off", Domain: "offline", Type: "music", Features: []string{"library_tracks", "search"}},
-				}
+				}, extra...)
 			case "music/item_by_uri":
 				if item != nil {
 					resp["result"] = item(req.Args["uri"].(string))

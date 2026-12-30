@@ -66,7 +66,7 @@ func (m *MA) albumURI(t Track, sel Selection, instance string) string {
 		return ""
 	}
 	for _, v := range r.Tracks {
-		if v.Album == sel.target && sameRecording(t, v) {
+		if v.Album.sameID(sel.target) && sameRecording(t, v) {
 			if id := v.serviceID(sel.Domain, instance); id != "" {
 				return instance + "://track/" + id
 			}
@@ -91,7 +91,7 @@ func (m *MA) planAlbum(s Status, sel Selection) *albumQueue {
 		return nil
 	}
 	dst := src
-	if sel.target != sel.original {
+	if !sel.target.sameID(sel.original) {
 		dst = m.listing(sel.target)
 	}
 	if len(src) != len(dst) {

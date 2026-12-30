@@ -77,7 +77,7 @@ func predict(c Config, revision int, id string) *prediction {
 		defer m.conn.Close()
 		stop := context.AfterFunc(ctx, func() { m.conn.Close() })
 		defer stop()
-		sel, err := m.resolve(id, c.Order)
+		sel, err := m.resolve(id, c.Order, false)
 		if err == nil && ctx.Err() == nil {
 			p.result = sel
 		}

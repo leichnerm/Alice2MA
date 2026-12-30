@@ -218,7 +218,7 @@ func (m *MA) lookupWithAlbum(s Status, order []string, plan bool) (Selection, er
 			}
 		}
 	}()
-	sel, err := m.resolve(s.Track, order)
+	sel, err := m.resolve(s.Track, order, plan)
 	if err == nil && plan {
 		// Album lookups are optional. A timeout must not poison the socket
 		// that can still start the single selected song.

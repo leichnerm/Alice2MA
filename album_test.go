@@ -246,7 +246,7 @@ func TestProviderAlbum(t *testing.T) {
 			match["album"] = Args{"provider": "t", "item_id": "b"}
 			dst[1]["provider_mappings"] = []Args{{"provider_domain": "apple_music", "available": true, "provider_instance": "ap", "item_id": "99"}}
 			s := Status{album: true, Track: "11", nextTrack: "12"}
-			sel := Selection{URI: "t://track/21", Domain: "tidal", original: albumRef{"a", "ya"}, target: albumRef{"b", "t"}}
+			sel := Selection{URI: "t://track/21", Domain: "tidal", original: albumRef{ID: "a", Provider: "ya"}, target: albumRef{ID: "b", Provider: "t"}}
 			switch tc {
 			case "wrongEdition":
 				match["album"] = Args{"provider": "t", "item_id": "deluxe"}
@@ -414,5 +414,64 @@ func TestCancelAlbumListing(t *testing.T) {
 	_, err := cfg.play("room", s, false, "", &handoff{})
 	if err == nil || time.Since(start) > 2*time.Second {
 		t.Fatal("obsolete album request", err)
+	}
+}
+
+// A compilation can have the closest duration while the requested album
+// differs by a second due to rounding in the two catalogs.
+func TestAlbumBeforeCompilation(t *testing.T) {
+	src := []Args{fixtureTrack("11"), fixtureTrack("12")}
+	src[0]["album"] = Args{"provider": "ya", "item_id": "a", "name": "Dance Floor"}
+	track := func(id, name, album, title string, duration int) Args {
+		v := fixtureTrack(name)
+		v["duration"] = duration
+		v["uri"] = "td://track/" + id
+		v["album"] = Args{"provider": "td", "item_id": album, "name": title}
+		v["provider_mappings"] = []Args{{"provider_domain": "tidal", "provider_instance": "td", "item_id": id, "available": true}}
+		return v
+	}
+	dst := []Args{track("21", "11", "b", "Dance floor", 186), track("22", "12", "b", "Dance floor", 186)}
+	compilation := track("31", "11", "c", "Hits", 185)
+	deluxe := track("41", "11", "d", "Dance Floor", 185)
+	deluxe["album"].(Args)["version"] = "Deluxe"
+	cfg := fakeServer(t, func(cmd string, a Args) any {
+		switch cmd {
+		case "music/search":
+			return Args{"tracks": []Args{compilation, deluxe, dst[0]}}
+		case "music/albums/album_tracks":
+			switch a["item_id"] {
+			case "a":
+				return src
+			case "b":
+				return dst
+			}
+			return []Args{compilation}
+		default:
+			t.Errorf("unexpected command %s", cmd)
+			return nil
+		}
+	}, nil, func(string) any { return src[0] }, Provider{ID: "td", Domain: "tidal", Type: "music", Available: true, Features: []string{"library_tracks", "search"}})
+	cfg.Order = []string{"tidal", "yandex_music"}
+	for _, album := range []bool{false, true} {
+		s := Status{Config: cfg, Track: "11", Quiet: true, Mode: "playing", album: album, nextTrack: "12"}
+		mu.Lock()
+		status = s
+		mu.Unlock()
+		m, err := cfg.dial()
+		if err != nil {
+			t.Fatal(err)
+		}
+		sel, err := m.lookup(s, cfg.Order)
+		m.conn.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if album {
+			if sel.URI != "td://track/21" || sel.album == nil || !slices.Equal(sel.album.media(), []string{"td://track/21", "td://track/22"}) {
+				t.Fatalf("album search picked %s, plan %v", sel.URI, sel.album)
+			}
+		} else if sel.URI != "td://track/31" || sel.album != nil {
+			t.Fatalf("single track changed: %s", sel.URI)
+		}
 	}
 }
