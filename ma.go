@@ -36,6 +36,14 @@ func (cfg Config) dial() (*MA, error) {
 	}
 	return m, nil
 }
+
+type rpcError struct {
+	command string
+	code    int
+}
+
+func (e rpcError) Error() string { return fmt.Sprintf("%s (%d)", e.command, e.code) }
+
 func (m *MA) call(command string, args Args, out any) error {
 	m.serial++
 	id := fmt.Sprint(m.serial)
@@ -57,7 +65,7 @@ func (m *MA) call(command string, args Args, out any) error {
 			continue
 		}
 		if r.Error != nil {
-			return fmt.Errorf("%s (%d)", command, *r.Error)
+			return rpcError{command, *r.Error}
 		}
 		if out == nil {
 			return nil
@@ -152,6 +160,10 @@ func (c Config) resolve(id string, order []string) (Selection, error) {
 		return s, e
 	}
 	defer m.conn.Close()
+	return m.resolve(id, order)
+}
+func (m *MA) resolve(id string, order []string) (Selection, error) {
+	var s Selection
 	ps, e := m.providers()
 	if e != nil {
 		return s, e
@@ -188,8 +200,8 @@ func (c Config) resolve(id string, order []string) (Selection, error) {
 		var r struct{ Tracks []Track }
 		e = m.call("music/search", Args{"search_query": t.artist() + " " + t.Name, "media_types": []string{"track"}, "providers": []string{d}, "limit": 15}, &r)
 		if e != nil {
-			if i+1 < len(order) {
-				return c.resolve(id, order[i+1:])
+			if _, ok := e.(rpcError); ok && i+1 < len(order) {
+				continue
 			}
 			return s, e
 		}
@@ -203,9 +215,15 @@ func (c Config) resolve(id string, order []string) (Selection, error) {
 type Queue struct {
 	State   string
 	Active  bool
+	Elapsed float64 `json:"elapsed_time"`
+	Updated float64 `json:"elapsed_time_last_updated"`
+	Items   int
+	Index   int    `json:"current_index"`
+	Repeat  string `json:"repeat_mode"`
 	Current struct {
-		Item   Track `json:"media_item"`
-		Stream struct {
+		Duration float64
+		Item     Track `json:"media_item"`
+		Stream   struct {
 			Provider string
 			ID       string `json:"item_id"`
 		} `json:"streamdetails"`
@@ -219,7 +237,11 @@ func (c Config) queue(group string) (Queue, error) {
 		return q, e
 	}
 	defer m.conn.Close()
-	e = m.call("player_queues/get", Args{"queue_id": group}, &q)
+	return m.queue(group)
+}
+func (m *MA) queue(group string) (Queue, error) {
+	var q Queue
+	e := m.call("player_queues/get", Args{"queue_id": group}, &q)
 	return q, e
 }
 

@@ -16,6 +16,10 @@ import (
 
 func fakeAssistant(t *testing.T, reply func(string, Args) any) Config {
 	t.Helper()
+	return fakeAssistantWithHook(t, reply, nil)
+}
+func fakeAssistantWithHook(t *testing.T, reply func(string, Args) any, hook func(string)) Config {
+	t.Helper()
 	old, dir := state(), root
 	root = t.TempDir()
 	t.Cleanup(func() { root = dir; mu.Lock(); status = old; mu.Unlock() })
@@ -35,6 +39,9 @@ func fakeAssistant(t *testing.T, reply func(string, Args) any) Config {
 			}
 			if ws.ReadJSON(&req) != nil {
 				return
+			}
+			if hook != nil {
+				hook(req.Command)
 			}
 			resp := Args{"message_id": req.ID}
 			switch req.Command {
@@ -144,7 +151,7 @@ func TestCancelledLookup(t *testing.T) {
 			mu.Lock()
 			status = s
 			mu.Unlock()
-			if _, err := cfg.play("room", s, true); err == nil {
+			if _, err := cfg.play("room", s, true, "", &handoff{}); err == nil {
 				t.Error("obsolete lookup accepted")
 			}
 		})
