@@ -128,7 +128,7 @@ func TestOrderedPlayback(t *testing.T) {
 	mu.Lock()
 	status = Status{Config: c, Track: "1", Mode: "playing", Quiet: true}
 	mu.Unlock()
-	sel, e := c.play("speaker", state(), false)
+	sel, e := c.play("speaker", state(), false, "", &handoff{})
 	callsMu.Lock()
 	defer callsMu.Unlock()
 	if e != nil || sel.Domain != "apple_music" || sel.Source != "Каталог apple_music" || !slices.Equal(attempts, []string{"plex://track/1", "apple_music://track/1"}) {

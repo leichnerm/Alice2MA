@@ -35,6 +35,7 @@ type Status struct {
 	VoiceLevel                                  int
 	Separate                                    bool
 	VolumeError                                 string
+	voiceSwitch                                 bool
 	adjustment, baseline                        uint64
 	Luna, Quiet, Online                         bool
 }
@@ -110,7 +111,7 @@ func observe() {
 	var monitor playbackMonitor
 	var last os.FileInfo
 	var obs observation
-	for range time.Tick(250 * time.Millisecond) {
+	for range time.Tick(150 * time.Millisecond) {
 		info, e := os.Stat(snapshot)
 		if e == nil && info.Size() < 262144 && (last == nil || last.ModTime() != info.ModTime() || last.Size() != info.Size()) {
 			if b, err := os.ReadFile(snapshot); err == nil {
@@ -133,6 +134,9 @@ type playbackMonitor struct {
 func (m *playbackMonitor) update(s *Status, obs observation, events [][]string, now, lastVoice time.Time) {
 	if obs != m.prev {
 		if obs.Mode == "playing" || obs.Mode == "paused" {
+			if obs.ID != s.Track {
+				s.voiceSwitch = now.Sub(lastVoice) < 3*time.Second
+			}
 			s.Track = obs.ID
 			s.Mode = obs.Mode
 			m.since = time.Time{}
@@ -174,33 +178,98 @@ func still(s Status) bool {
 	v := state()
 	return v.Revision == s.Revision && v.Mode == "playing" && v.Track == s.Track && v.Quiet
 }
-func (c Config) play(group string, s Status, first bool) (Selection, error) {
+
+// Interrupt read-only lookups on a skip or stop. Once a playback command
+// is sent, keep its response so the output loop knows which track to pause.
+func (m *MA) lookup(s Status, order []string) (Selection, error) {
+	done := make(chan struct{})
+	finished := make(chan struct{})
+	defer func() { close(done); <-finished }()
+	go func() {
+		defer close(finished)
+		tick := time.NewTicker(100 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-tick.C:
+				if !still(s) {
+					m.conn.Close()
+					return
+				}
+			}
+		}
+	}()
+	return m.resolve(s.Track, order)
+}
+func (c Config) play(group string, s Status, first bool, previous string, h *handoff) (Selection, error) {
+	m, err := c.dial()
+	if err != nil {
+		return Selection{}, err
+	}
+	defer func() { m.conn.Close() }()
 	order := c.Order
 	for len(order) > 0 {
-		sel, e := c.resolve(s.Track, order)
+		sel, e := m.lookup(s, order)
 		if e != nil {
-			return sel, e
+			// A read timeout poisons the WebSocket. Resume after the failed
+			// provider on a fresh connection, without retrying a write.
+			i := slices.Index(order, sel.Domain)
+			if _, rpc := e.(rpcError); rpc || i < 0 || i+1 >= len(order) || !still(s) {
+				return sel, e
+			}
+			next, err := c.dial()
+			if err != nil {
+				return sel, err
+			}
+			m.conn.Close()
+			m = next
+			order = order[i+1:]
+			continue
 		}
 		order = order[slices.Index(order, sel.Domain)+1:]
-		if first {
-			if q, err := c.queue(group); err == nil && q.playing(sel.URI) {
+		option := "replace"
+		if first || previous != "" {
+			q, err := m.queue(group)
+			if err != nil {
+				return sel, err
+			}
+			if first && q.playing(sel.URI) {
 				return sel, nil
 			}
 			first = false
+			if previous != "" && previous != sel.URI && q.finishing(previous, time.Now()) {
+				option = "next"
+			}
 		}
 		if !still(s) {
 			return sel, errors.New("отменено")
 		}
-		e = c.send("player_queues/play_media", Args{"queue_id": group, "media": sel.URI, "option": "replace", "radio_mode": false, "shuffle": false})
+		e = m.call("player_queues/play_media", Args{"queue_id": group, "media": sel.URI, "option": option, "radio_mode": false, "shuffle": false}, nil)
+		if e == nil && option == "next" {
+			*h = handoff{previous: previous, deadline: time.Now().Add(18 * time.Second)}
+			return sel, nil
+		}
 		if e != nil {
+			if _, ok := e.(rpcError); !ok {
+				return sel, e
+			}
 			continue
 		}
 		for n := 0; n < 8; n++ {
-			time.Sleep(650 * time.Millisecond)
-			if !still(s) {
-				return sel, nil
+			delay := 700 * time.Millisecond
+			if n == 0 {
+				delay = 150 * time.Millisecond
 			}
-			q, err := c.queue(group)
+			for delay > 0 {
+				time.Sleep(min(delay, 100*time.Millisecond))
+				if !still(s) {
+					return sel, nil
+				}
+				delay -= 100 * time.Millisecond
+			}
+			q, err := m.queue(group)
 			if err != nil || q.playing(sel.URI) {
 				return sel, nil
 			}
@@ -214,7 +283,7 @@ func (c Config) play(group string, s Status, first bool) (Selection, error) {
 func bridge() {
 	done := make(chan string)
 	running := map[string]bool{}
-	tick := time.NewTicker(300 * time.Millisecond)
+	tick := time.NewTicker(150 * time.Millisecond)
 	for {
 		select {
 		case key := <-done:
@@ -234,12 +303,13 @@ func bridge() {
 	}
 }
 func outputLoop(group string) {
-	tick := time.NewTicker(300 * time.Millisecond)
+	tick := time.NewTicker(150 * time.Millisecond)
 	defer tick.Stop()
 	runOutput(group, func() bool { <-tick.C; return true })
 }
 
 func runOutput(group string, next func() bool) {
+	var pending handoff
 	var owner Config
 	var owned, id string
 	var applied uint64
@@ -263,7 +333,7 @@ func runOutput(group string, next func() bool) {
 				if !removed && state().Mode == "playing" {
 					continue
 				}
-				if !q.matches(owned) {
+				if !q.matches(owned) && !q.matches(pending.previous) {
 					note("В очереди другая запись. Пауза не отправлена")
 					id = ""
 				} else {
@@ -281,9 +351,15 @@ func runOutput(group string, next func() bool) {
 			}
 			continue
 		}
-		if id != s.Track {
+		retry := id == s.Track && !paused && pending.retry(c, group, owned, time.Now())
+		if id != s.Track || retry {
 			note("Подбор записи…")
-			sel, e := c.play(group, s, first)
+			previous := ""
+			if !paused && !s.voiceSwitch && pending.previous == "" && id != "" {
+				previous = owned
+			}
+			var transition handoff
+			sel, e := c.play(group, s, first || retry, previous, &transition)
 			if e != nil {
 				if still(s) {
 					note("Нет совпадения или плеер недоступен. Повтор через 8 с")
@@ -293,6 +369,7 @@ func runOutput(group string, next func() bool) {
 				}
 				continue
 			}
+			pending = transition
 			first = false
 			owner = c
 			owned = sel.URI
@@ -311,7 +388,7 @@ func runOutput(group string, next func() bool) {
 				time.Sleep(time.Second)
 				continue
 			}
-			if !q.matches(owned) {
+			if !q.matches(owned) && !q.matches(pending.previous) {
 				id = ""
 				continue
 			}
@@ -324,6 +401,8 @@ func runOutput(group string, next func() bool) {
 				continue
 			}
 			paused = false
+			pending.deadline = time.Now().Add(18 * time.Second)
+			pending.idleSince = time.Time{}
 			note("Воспроизведение продолжено")
 		}
 		current := state()
