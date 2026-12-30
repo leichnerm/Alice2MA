@@ -101,9 +101,22 @@ func (m *MA) players() ([]Player, error) {
 }
 
 type albumRef struct {
-	ID       string `json:"item_id"`
-	Provider string
+	Name, Version string
+	ID            string `json:"item_id"`
+	Provider      string
 }
+
+func (a albumRef) sameID(b albumRef) bool {
+	return a.Provider == b.Provider && a.ID == b.ID
+}
+
+func (a albumRef) edition() string {
+	if a.ID == "" || a.Provider == "" || a.Provider == "library" || norm(a.Name) == "" {
+		return ""
+	}
+	return norm(a.Name + " " + a.Version)
+}
+
 type Track struct {
 	Album              albumRef
 	Name, Version, URI string
@@ -181,9 +194,9 @@ func (c Config) resolve(id string, order []string) (Selection, error) {
 		return s, e
 	}
 	defer m.conn.Close()
-	return m.resolve(id, order)
+	return m.resolve(id, order, false)
 }
-func (m *MA) resolve(id string, order []string) (Selection, error) {
+func (m *MA) resolve(id string, order []string, album bool) (Selection, error) {
 	var s Selection
 	ps, e := m.providers()
 	if e != nil {
@@ -227,6 +240,19 @@ func (m *MA) resolve(id string, order []string) (Selection, error) {
 				continue
 			}
 			return s, e
+		}
+		// For an album, try matching editions before ranking by duration.
+		// planAlbum still validates the full sequence against the source.
+		if edition := t.Album.edition(); album && edition != "" {
+			var candidates []Track
+			for _, v := range r.Tracks {
+				if v.Album.edition() == edition {
+					candidates = append(candidates, v)
+				}
+			}
+			if s.URI, s.target = matchTrack(t, candidates, d); s.URI != "" {
+				return s, nil
+			}
 		}
 		if s.URI, s.target = matchTrack(t, r.Tracks, d); s.URI != "" {
 			return s, nil

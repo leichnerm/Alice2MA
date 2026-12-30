@@ -1,6 +1,6 @@
 id = "alice2ma.bridge"
 name = "Alice2MA"
-version = "0.5.1-rc"
+version = "0.5.1-rc.1"
 description = "Передача выбора Алисы в Music Assistant"
 entry = "bin/bridge"
 permissions = ["exec","ipc.speech"]
