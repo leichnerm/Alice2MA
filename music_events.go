@@ -13,8 +13,8 @@ const mainJournal = "/data/quasar/daemons_logs/maind.log"
 var prefetchLine = regexp.MustCompile(`\[audio_player_capability\.cpp:[0-9]+\] prefetchDirective .*AUDIO_PLAY streamId=([0-9]{1,18}),`)
 
 type musicEvent struct {
-	kind, id             string
-	automatic, cancelled bool
+	kind, id                        string
+	automatic, cancelled, completed bool
 }
 
 // Ignore everything except music identifiers and transition flags. Quasar
@@ -43,6 +43,7 @@ func parseMusicEvents(lines string) []musicEvent {
 				kind: kind, id: v.ID,
 				automatic: kind == "start" && v.StartByUserAction != nil && !*v.StartByUserAction,
 				cancelled: kind == "finished" && v.Reason == "cancel",
+				completed: kind == "finished" && (v.Reason == "" || v.Reason == "end" || v.Reason == "finished"),
 			})
 		} else if strings.Contains(line, "prefetchDirective") {
 			if m := prefetchLine.FindStringSubmatch(line); m != nil {
@@ -96,14 +97,21 @@ func (m *musicMonitor) observe(s *Status, obs observation, events []musicEvent, 
 		switch e.kind {
 		case "start":
 			m.start, m.startAt = e, now
+			if e.id == s.Track {
+				s.ended = false
+			}
 		case "finished":
 			m.finished, m.finishedAt = e, now
+			if e.id == s.Track && s.album {
+				s.ended = e.completed
+			}
 		case "prefetch":
 			hint = e.id
 		}
 	}
 	changed := obs.ID != "" && obs.ID != s.Track && (obs.Mode == "playing" || obs.Mode == "paused")
 	if changed {
+		s.ended = false
 		s.automaticFrom = ""
 		s.prepared = Selection{}
 		// Correlate adjacent log and snapshot writes. Never infer intent from

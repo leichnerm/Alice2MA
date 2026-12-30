@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -36,6 +37,9 @@ type Status struct {
 	Separate                                    bool
 	VolumeError                                 string
 	automaticFrom                               string
+	album                                       bool
+	nextTrack                                   string
+	ended                                       bool
 	prepared                                    Selection
 	preparedRevision                            int
 	adjustment, baseline                        uint64
@@ -140,6 +144,7 @@ type playbackMonitor struct {
 func (m *playbackMonitor) update(s *Status, obs observation, events [][]string, now, lastVoice time.Time) {
 	if obs != m.prev {
 		if obs.Mode == "playing" || obs.Mode == "paused" {
+			s.album, s.nextTrack = obs.Album, obs.Next
 			s.Track = obs.ID
 			s.Mode = obs.Mode
 			m.since = time.Time{}
@@ -179,12 +184,14 @@ func (c Config) send(cmd string, a Args) error {
 }
 func still(s Status) bool {
 	v := state()
-	return v.Revision == s.Revision && v.Mode == "playing" && v.Track == s.Track && v.Quiet
+	return v.Revision == s.Revision && v.Mode == "playing" && v.Track == s.Track && v.album == s.album && v.nextTrack == s.nextTrack && v.Quiet
 }
 
 // Interrupt read-only lookups on a skip or stop. Once a playback command
 // is sent, keep its response so the output loop knows which track to pause.
 func (m *MA) lookup(s Status, order []string) (Selection, error) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	done := make(chan struct{})
 	finished := make(chan struct{})
 	defer func() { close(done); <-finished }()
@@ -198,13 +205,27 @@ func (m *MA) lookup(s Status, order []string) (Selection, error) {
 				return
 			case <-tick.C:
 				if !still(s) {
+					cancel()
 					m.conn.Close()
 					return
 				}
 			}
 		}
 	}()
-	return m.resolve(s.Track, order)
+	sel, err := m.resolve(s.Track, order)
+	if err == nil && s.album {
+		// Album lookups are optional. A timeout must not poison the socket
+		// that can still start the single selected song.
+		ctx, stop := context.WithTimeout(ctx, 4*time.Second)
+		defer stop()
+		if reader, e := s.Config.dialContext(ctx); e == nil {
+			defer reader.conn.Close()
+			closeReader := context.AfterFunc(ctx, func() { reader.conn.Close() })
+			defer closeReader()
+			sel.album = reader.planAlbum(s, sel)
+		}
+	}
+	return sel, err
 }
 func (c Config) play(group string, s Status, first bool, previous string, h *handoff) (Selection, error) {
 	m, err := c.dial()
@@ -217,7 +238,7 @@ func (c Config) play(group string, s Status, first bool, previous string, h *han
 	for len(order) > 0 {
 		var sel Selection
 		var e error
-		if prepared.URI != "" && s.preparedRevision == s.Revision && slices.Contains(order, prepared.Domain) {
+		if !s.album && prepared.URI != "" && s.preparedRevision == s.Revision && slices.Contains(order, prepared.Domain) {
 			sel = prepared
 			prepared = Selection{}
 		} else {
@@ -241,12 +262,15 @@ func (c Config) play(group string, s Status, first bool, previous string, h *han
 		}
 		order = order[slices.Index(order, sel.Domain)+1:]
 		option := "replace"
-		if first || previous != "" {
+		if first || previous != "" || sel.album != nil {
 			q, err := m.queue(group)
 			if err != nil {
 				return sel, err
 			}
-			if first && q.playing(sel.URI) {
+			if q.Repeat != "off" {
+				sel.album = nil
+			}
+			if first && sel.album == nil && q.playing(sel.URI) {
 				return sel, nil
 			}
 			first = false
@@ -257,7 +281,18 @@ func (c Config) play(group string, s Status, first bool, previous string, h *han
 		if !still(s) {
 			return sel, errors.New("отменено")
 		}
-		e = m.call("player_queues/play_media", Args{"queue_id": group, "media": sel.URI, "option": option, "radio_mode": false, "shuffle": false}, nil)
+		args := Args{"queue_id": group, "media": sel.URI, "option": option, "radio_mode": false, "shuffle": false}
+		if sel.album != nil && option == "replace" {
+			args["media"] = sel.album.media()
+		} else {
+			sel.album = nil
+		}
+		e = m.call("player_queues/play_media", args, nil)
+		if _, rejected := e.(rpcError); rejected && sel.album != nil && still(s) {
+			sel.album = nil
+			args["media"] = sel.URI
+			e = m.call("player_queues/play_media", args, nil)
+		}
 		if e == nil && option == "next" {
 			*h = handoff{previous: previous, deadline: time.Now().Add(18 * time.Second)}
 			return sel, nil
@@ -281,6 +316,9 @@ func (c Config) play(group string, s Status, first bool, previous string, h *han
 				delay -= 100 * time.Millisecond
 			}
 			q, err := m.queue(group)
+			if sel.album != nil && sel.album.owns(q) && q.Index == 0 {
+				sel.album.firstKey = q.Current.Key
+			}
 			if err != nil || q.playing(sel.URI) {
 				return sel, nil
 			}
@@ -321,6 +359,7 @@ func outputLoop(group string) {
 
 func runOutput(group string, next func() bool) {
 	var pending handoff
+	var album *albumQueue
 	var owner Config
 	var owned, id string
 	var applied uint64
@@ -342,10 +381,17 @@ func runOutput(group string, next func() bool) {
 					time.Sleep(time.Second)
 					continue
 				}
+				if !removed && s.ended && album != nil && album.index == len(album.songs)-1 && album.owns(q) && q.Repeat == "off" {
+					// The station reached the end without starting radio. MA owns the tail.
+					id = ""
+					album = nil
+					pending = handoff{}
+					continue
+				}
 				if !removed && state().Mode == "playing" {
 					continue
 				}
-				if !q.matches(owned) && !q.matches(pending.previous) {
+				if !album.owns(q) && !q.matches(owned) && !q.matches(pending.previous) {
 					note("В очереди другая запись. Пауза не отправлена")
 					id = ""
 				} else {
@@ -363,11 +409,39 @@ func runOutput(group string, next func() bool) {
 			}
 			continue
 		}
-		retry := id == s.Track && !paused && pending.retry(c, group, owned, time.Now())
-		if id != s.Track || retry {
+		changed := id != s.Track || album != nil && (!s.album || album.orderChanged(s))
+		natural := album != nil && changed && id != "" && s.automaticFrom == id
+		// Resume the interrupted tail, even though Quasar is already on radio.
+		if paused && natural && !album.stalled.IsZero() {
+			changed = false
+			album.stalled = time.Now()
+			album.poll = album.stalled.Add(time.Second)
+		}
+		if natural && !paused {
+			switch album.advance(c, group, s, &pending, time.Now()) {
+			case albumWait:
+				changed = false
+			case albumAdvanced:
+				song := album.songs[album.index]
+				id, owned = song.id, song.uri
+				mu.Lock()
+				status.Title, status.Artist = song.title, song.artist
+				mu.Unlock()
+				continue
+			case albumDetached:
+				// The listener has taken over the output outside Alice2MA.
+				id = s.Track
+				owned = ""
+				album = nil
+				pending = handoff{}
+				continue
+			}
+		}
+		retry := !changed && id == s.Track && !paused && pending.retry(c, group, owned, time.Now())
+		if changed || retry {
 			note("Подбор записи…")
 			previous := ""
-			if !paused && s.automaticFrom == id && pending.previous == "" && id != "" {
+			if album == nil && !paused && s.automaticFrom == id && pending.previous == "" && id != "" {
 				previous = owned
 			}
 			// A rejected cached match must not pin this output to the same
@@ -380,6 +454,11 @@ func runOutput(group string, next func() bool) {
 			sel, e := c.play(group, s, first || retry, previous, &transition)
 			if e != nil {
 				if still(s) {
+					if album != nil && changed && album.clearAfterFailure(c, group, s) {
+						album = nil
+						id = ""
+						pending = handoff{}
+					}
 					note("Нет совпадения или плеер недоступен. Повтор через 8 с")
 					for n := 0; n < 26 && still(s); n++ {
 						time.Sleep(300 * time.Millisecond)
@@ -388,6 +467,7 @@ func runOutput(group string, next func() bool) {
 				continue
 			}
 			pending = transition
+			album = sel.album
 			first = false
 			owner = c
 			owned = sel.URI
@@ -406,7 +486,7 @@ func runOutput(group string, next func() bool) {
 				time.Sleep(time.Second)
 				continue
 			}
-			if !q.matches(owned) && !q.matches(pending.previous) {
+			if !album.owns(q) && !q.matches(owned) && !q.matches(pending.previous) {
 				id = ""
 				continue
 			}
@@ -424,7 +504,7 @@ func runOutput(group string, next func() bool) {
 			note("Воспроизведение продолжено")
 		}
 		current := state()
-		if current.Revision != s.Revision || current.Track != id || !still(current) {
+		if current.Revision != s.Revision || current.Track != s.Track || !still(current) {
 			continue
 		}
 		if current.Separate || c.Automatic {

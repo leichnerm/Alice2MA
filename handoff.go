@@ -26,6 +26,8 @@ func (q Queue) finishing(uri string, now time.Time) bool {
 // While MA switches tracks, pause must still work on either side of the boundary.
 type handoff struct {
 	previous                  string
+	album                     bool
+	position                  float64
 	deadline, idleSince, poll time.Time
 }
 
@@ -54,6 +56,10 @@ func (h *handoff) retry(c Config, group, target string, now time.Time) bool {
 		*h = handoff{}
 	default:
 		h.idleSince = time.Time{}
+		if h.album && q.Elapsed != h.position {
+			h.position = q.Elapsed
+			h.deadline = now.Add(18 * time.Second)
+		}
 		return now.After(h.deadline)
 	}
 	return false

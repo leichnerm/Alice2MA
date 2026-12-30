@@ -20,6 +20,10 @@ func fakeAssistant(t *testing.T, reply func(string, Args) any) Config {
 }
 func fakeAssistantWithHook(t *testing.T, reply func(string, Args) any, hook func(string)) Config {
 	t.Helper()
+	return fakeServer(t, reply, hook, nil)
+}
+func fakeServer(t *testing.T, reply func(string, Args) any, hook func(string), item func(string) any) Config {
+	t.Helper()
 	old, dir := state(), root
 	root = t.TempDir()
 	t.Cleanup(func() { root = dir; mu.Lock(); status = old; mu.Unlock() })
@@ -58,6 +62,10 @@ func fakeAssistantWithHook(t *testing.T, reply func(string, Args) any, hook func
 					{ID: "off", Domain: "offline", Type: "music", Features: []string{"library_tracks", "search"}},
 				}
 			case "music/item_by_uri":
+				if item != nil {
+					resp["result"] = item(req.Args["uri"].(string))
+					break
+				}
 				resp["result"] = Args{"uri": req.Args["uri"], "name": "Example", "provider_mappings": []Args{{"provider_domain": "yandex_music", "available": true}}}
 			default:
 				resp["result"] = reply(req.Command, req.Args)

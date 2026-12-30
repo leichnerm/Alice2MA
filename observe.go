@@ -43,6 +43,8 @@ var digits = regexp.MustCompile("^[0-9]{1,18}$")
 type observation struct {
 	ID, Mode string
 	Offset   int
+	Album    bool
+	Next     string
 }
 
 func parse(b []byte) observation {
@@ -58,7 +60,12 @@ func parse(b []byte) observation {
 		}
 		Metadata struct {
 			Glagol struct {
-				Music struct{ ID json.RawMessage } `json:"music_metadata"`
+				Music struct {
+					ID       json.RawMessage
+					Type     string
+					Shuffled bool
+					Next     struct{ ID json.RawMessage } `json:"next_track_info"`
+				} `json:"music_metadata"`
 			} `json:"glagol_metadata"`
 		}
 	}
@@ -75,7 +82,15 @@ func parse(b []byte) observation {
 			if d.Pause {
 				mode = "paused"
 			}
-			return observation{id, mode, d.Stream.Offset / 1000}
+			music := d.Metadata.Glagol.Music
+			o := observation{ID: id, Mode: mode, Offset: d.Stream.Offset / 1000, Album: music.Type == "Album" && !music.Shuffled}
+			if o.Album {
+				next, _, _ := strings.Cut(strings.Trim(string(music.Next.ID), "\""), ":")
+				if digits.MatchString(next) {
+					o.Next = next
+				}
+			}
+			return o
 		}
 	}
 	return observation{Mode: "unknown"}
