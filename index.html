@@ -144,6 +144,11 @@ footer{padding-top:16px;margin-top:20px;flex-wrap:wrap;justify-content:space-bet
 </details>
 <small id="volumeError" role="status"></small>
 </section>
+<section>
+<details><summary>Журнал воспроизведения</summary>
+<small id="playbackLog" style="white-space:pre-line;overflow-wrap:anywhere;line-height:1.6"></small>
+</details>
+</section>
 <div class="line" id="actions"><span id="result" role="status"></span><button type="button" class="secondary" id="cancel" hidden>Отменить</button><button id="save" disabled>Сохранить</button></div>
 </form>
 <form id="wizard" hidden>
@@ -257,6 +262,7 @@ function render(s){
  put('title',(s.Mode==='paused'?'Пауза · ':'')+s.Title)
  put('detail',s.Artist)
  put('msg',s.StationError||(c.Enabled&&!s.Quiet?'Локальный звук включён. Перезагрузите Станцию, чтобы включить режим тишины.':!s.Online?'Проверьте адрес сервера и токен Music Assistant.':c.Enabled?s.Message:''))
+ put('playbackLog',(s.Events||[]).join('\n')||'Пока нет событий')
  put('serverName',c.Server)
  if(!dirty){
   const key=JSON.stringify([c.Order,s.Services])

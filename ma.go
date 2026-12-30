@@ -236,6 +236,7 @@ func (m *MA) resolve(id string, order []string) (Selection, error) {
 }
 
 type Queue struct {
+	Shuffle bool `json:"shuffle_enabled"`
 	State   string
 	Active  bool
 	Elapsed float64 `json:"elapsed_time"`
