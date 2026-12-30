@@ -90,38 +90,54 @@ type tail struct {
 }
 
 func (t *tail) read(path string) [][]string {
+	return transition.FindAllStringSubmatch(t.lines(path), -1)
+}
+func (t *tail) lines(path string) string {
 	f, e := os.Open(path)
 	if e != nil {
-		return nil
+		return ""
 	}
 	defer f.Close()
 	info, e := f.Stat()
 	if e != nil {
-		return nil
+		return ""
 	}
 	if t.file == nil {
 		t.file = info
 		t.pos = info.Size()
-		return nil
+		return ""
 	}
-	if !os.SameFile(t.file, info) || info.Size() < t.pos {
+	var previous string
+	rotated := !os.SameFile(t.file, info)
+	if rotated {
+		// Quasar may rename the journal just after recording a transition.
+		if old, err := os.Open(path + ".1"); err == nil {
+			if fi, err := old.Stat(); err == nil && os.SameFile(t.file, fi) && fi.Size() > t.pos {
+				previous = t.consume(old)
+			}
+			old.Close()
+		}
+	}
+	if rotated || info.Size() < t.pos {
 		t.pos = 0
 		t.partial = ""
 		t.file = info
 	}
 	if t.pos == info.Size() {
-		return nil
+		return previous
 	}
-	f.Seek(t.pos, 0)
-	b, _ := io.ReadAll(io.LimitReader(f, 65536))
+	return previous + t.consume(f)
+}
+func (t *tail) consume(f *os.File) string {
+	b, _ := io.ReadAll(io.NewSectionReader(f, t.pos, 128<<10))
 	t.pos += int64(len(b))
 	lines := t.partial + string(b)
 	i := strings.LastIndexByte(lines, '\n') + 1
-	t.partial = lines[i:]
+	t.partial = strings.Clone(lines[i:])
 	if len(t.partial) > 4096 {
 		t.partial = ""
 	}
-	return transition.FindAllStringSubmatch(lines[:i], -1)
+	return lines[:i]
 }
 
 var httpLocal = &http.Client{Timeout: 4 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}

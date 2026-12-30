@@ -35,7 +35,9 @@ type Status struct {
 	VoiceLevel                                  int
 	Separate                                    bool
 	VolumeError                                 string
-	voiceSwitch                                 bool
+	automaticFrom                               string
+	prepared                                    Selection
+	preparedRevision                            int
 	adjustment, baseline                        uint64
 	Luna, Quiet, Online                         bool
 }
@@ -107,7 +109,8 @@ func serve(access *panelAccess) http.HandlerFunc {
 	}
 }
 func observe() {
-	var t tail
+	var t, stats tail
+	var music musicMonitor
 	var monitor playbackMonitor
 	var last os.FileInfo
 	var obs observation
@@ -120,8 +123,11 @@ func observe() {
 			}
 		}
 		events := t.read(journal)
+		hints := parseMusicEvents(stats.lines(mainJournal))
 		mu.Lock()
-		monitor.update(&status, obs, events, time.Now(), lastVoice)
+		now := time.Now()
+		music.observe(&status, obs, hints, now)
+		monitor.update(&status, obs, events, now, lastVoice)
 		mu.Unlock()
 	}
 }
@@ -134,9 +140,6 @@ type playbackMonitor struct {
 func (m *playbackMonitor) update(s *Status, obs observation, events [][]string, now, lastVoice time.Time) {
 	if obs != m.prev {
 		if obs.Mode == "playing" || obs.Mode == "paused" {
-			if obs.ID != s.Track {
-				s.voiceSwitch = now.Sub(lastVoice) < 3*time.Second
-			}
 			s.Track = obs.ID
 			s.Mode = obs.Mode
 			m.since = time.Time{}
@@ -210,8 +213,16 @@ func (c Config) play(group string, s Status, first bool, previous string, h *han
 	}
 	defer func() { m.conn.Close() }()
 	order := c.Order
+	prepared := s.prepared
 	for len(order) > 0 {
-		sel, e := m.lookup(s, order)
+		var sel Selection
+		var e error
+		if prepared.URI != "" && s.preparedRevision == s.Revision && slices.Contains(order, prepared.Domain) {
+			sel = prepared
+			prepared = Selection{}
+		} else {
+			sel, e = m.lookup(s, order)
+		}
 		if e != nil {
 			// A read timeout poisons the WebSocket. Resume after the failed
 			// provider on a fresh connection, without retrying a write.
@@ -313,6 +324,7 @@ func runOutput(group string, next func() bool) {
 	var owner Config
 	var owned, id string
 	var applied uint64
+	var triedPrepared string
 	first, paused, vol := true, false, -1
 	for next() {
 		s := state()
@@ -355,9 +367,15 @@ func runOutput(group string, next func() bool) {
 		if id != s.Track || retry {
 			note("Подбор записи…")
 			previous := ""
-			if !paused && !s.voiceSwitch && pending.previous == "" && id != "" {
+			if !paused && s.automaticFrom == id && pending.previous == "" && id != "" {
 				previous = owned
 			}
+			// A rejected cached match must not pin this output to the same
+			// provider on later attempts.
+			if triedPrepared == s.Track || retry {
+				s.prepared = Selection{}
+			}
+			triedPrepared = s.Track
 			var transition handoff
 			sel, e := c.play(group, s, first || retry, previous, &transition)
 			if e != nil {
