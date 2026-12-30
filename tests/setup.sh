@@ -14,16 +14,22 @@ ln /data/alice2ma/quiet.cfg /system/vendor/quasar/quasar.cfg
 echo '{"Token":"test"}' >/data/alice2ma/config.json
 echo '{"Open":true}' >/data/alice2ma/access.json
 sha256sum /data/alice2ma/* >/original
-for version in 0.4.1 0.5.0; do
+for version in 0.4.1 0.5.0 0.5.1-rc 0.5.1; do
     mkdir "/$version"
     (cd "/$version"; echo "$version" >Alice2MA-test.yampkg; sha256sum *.yampkg >SHA256SUMS)
 done
-old=$(sha256sum /0.4.1/SHA256SUMS | cut -d' ' -f1)
-new=$(sha256sum /0.5.0/SHA256SUMS | cut -d' ' -f1)
-sed -e 's/^    version=.*/    version=0.5.0/' -e '/^            0.5.0) digest=/d' \
-    -e "s/0.4.1) digest=[^;]*/0.4.1) digest=$old/" \
-    -e "/# release pins/a\\
-            0.5.0) digest=$new;;" /setup.sh >/test
+# Use fixed fixtures even after the next stable release.
+grep -Eq '^    stable=[0-9]+\.[0-9]+\.[0-9]+$' /setup.sh
+stable=$(sed -n 's/^    stable=//p' /setup.sh)
+grep -Fq " $stable) digest=" /setup.sh
+sed -e 's/^    stable=.*/    stable=0.5.0/' -e '/) digest=/d' /setup.sh >/test
+for v in 0.4.1 0.5.0 0.5.1-rc 0.5.1; do
+    hash=$(sha256sum "/$v/SHA256SUMS" | cut -d' ' -f1)
+    extra=
+    if [ "$v" = 0.4.1 ]; then extra='; tag=v0.4.1'; fi
+    sed -i "/# release pins/a\\
+            $v) digest=$hash$extra;;" /test
+done
 cat >/fake/sleep <<'END'
 #!/bin/sh
 exit 0
@@ -34,7 +40,7 @@ set -eu
 for dest do :; done
 case "$*" in
  *download/*)
-    case "$*" in *download/v0.4.1/*) version=0.4.1;; *download/release/v0.5.0/*) version=0.5.0;; *) exit 9;; esac
+    case "$*" in *download/v0.4.1/*) version=0.4.1;; *download/release/v0.5.0/*) version=0.5.0;; *download/release/v0.5.1-rc/*) version=0.5.1-rc;; *download/release/v0.5.1/*) version=0.5.1;; *) exit 9;; esac
     cp "/$version/${dest##*/}" "$dest"
     if [ "$scenario" = bad ] && [ "$version" = 0.5.0 ]; then echo bad >>"$dest"; fi;;
  *service/disable*) unlink /running;;
@@ -46,6 +52,7 @@ cat >/fake/bridge <<'END'
 set -eu
 test "$1" = setup-check
 cmp /running /version
+if [ "$(cat /version)" = 0.5.1-rc ] && [ "$scenario" = failedrc ]; then exit 1; fi
 if [ "$(cat /version)" = 0.5.0 ]; then
     if [ "$scenario" = health ]; then echo corrupt >/data/alice2ma/config.json; exit 1; fi
     if [ "$scenario" = success ]; then test "$4" = live; fi
@@ -98,4 +105,27 @@ scenario=repeat
 sh /test
 sh /test --check | grep -q 'не требуется'
 test "$(find /data -name 'previous.yampkg' |wc -l)" = 3
+for args in '--version' '--version unknown' '--version 0.5.1-rc --version 0.5.0' '--check --open' '--version 0.5.1-rc --typo'; do
+    if sh /test $args; then exit 1; fi
+done
+sh /test --check --version 0.5.1-rc | grep -q 'Доступно обновление до 0.5.1-rc'
+test "$(cat /running)" = 0.5.0
+scenario=failedrc
+if sh /test --version 0.5.1-rc; then exit 1; fi
+test "$(cat /running)" = 0.5.0
+scenario=rc
+sh /test --version 0.5.1-rc
+test "$(cat /running)" = 0.5.1-rc
+sh /test --version 0.5.1-rc --check | grep -q 'не требуется'
+sh /test --check | grep -q 'Стабильная версия: 0.5.0'
+sh /test
+test "$(cat /running)" = 0.5.1-rc
+sh /test --version 0.5.0
+test "$(cat /running)" = 0.5.0
+sh /test --version 0.5.1-rc
+sed 's/^    stable=.*/    stable=0.5.1/' /test >/stable
+sh /stable --check | grep -q 'Доступно обновление до 0.5.1'
+sh /stable
+test "$(cat /running)" = 0.5.1
+sha256sum -c /original
 LAB

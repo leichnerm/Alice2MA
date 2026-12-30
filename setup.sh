@@ -3,19 +3,36 @@
 install_alice2ma() (
     set -eu
     umask 077
-    mode=${1:-default}
-    case "$mode" in default|--ask|--open|--check) ;; *) echo 'Используйте --ask, --open или --check' >&2; exit 1;; esac
-    version=0.5.0
+    fail() { echo "Alice2MA: $*" >&2; exit 1; }
+    mode=default
+    requested=
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --version)
+                [ -z "$requested" ] && [ -n "${2:-}" ] || fail 'Укажите одну версию после --version.'
+                requested=$2
+                shift;;
+            --ask|--open|--check)
+                [ "$mode" = default ] || fail 'Выберите один режим установки.'
+                mode=$1;;
+            *) fail 'Используйте --version НОМЕР, --ask, --open или --check.';;
+        esac
+        shift
+    done
+    stable=0.5.0
+    echo "$stable" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || fail 'Некорректная стабильная версия.'
+    version=${requested:-$stable}
     release() {
         tag=release/v$1
         case "$1" in
             # release pins
             0.5.0) digest=a7b415113be29eca991f3a6a99dc2f923c0b795f4334281559f5af6d77139802;;
             0.4.1) digest=f163f68dbcb911ee2fa167357f8517271e3a235531d5a439623a38a3ee8f9935; tag=v0.4.1;;
-            *) fail "Нет проверенного пакета $1 для отката. Обновление отменено.";;
+            *) fail "Нет проверенного пакета $1. Обновление отменено.";;
         esac
         base=https://github.com/leichnerm/Alice2MA/releases/download/$tag
     }
+    release "$version"
     yam=/data/yam/bin/yam-run
     plugins=/data/yam/share/luna/plugins
     name=alice2ma.bridge
@@ -26,7 +43,6 @@ install_alice2ma() (
     hook=$init/S96alice2ma
     cfg=/system/vendor/quasar/quasar.cfg
     api=http://127.0.0.1:8099/api/plugins
-    fail() { echo "Alice2MA: $*" >&2; exit 1; }
     post() { curl -fsS --noproxy '*' --max-time 15 -X POST "$api/$1" >/dev/null; }
     fetch() { curl -fLsS --proto '=https' --proto-redir '=https' --retry 2 --connect-timeout 12 --max-time 150 "$base/$1" -o "$tmp/$1"; }
     [ "$(id -u)" = 0 ] || fail 'Запустите на Станции от root.'
@@ -38,6 +54,15 @@ install_alice2ma() (
     platform=$(echo "$list" | awk '$1=="yam/luna"{print $3}')
     case "$platform" in ''|*[!a-zA-Z0-9_-]*) fail 'Не определён профиль Luna.';; esac
     current=$(echo "$list" | awk '$1=="alice2ma/bridge"{print $2}')
+    # An explicit RC opt-in never authorizes an implicit downgrade.
+    if [ -z "$requested" ] && [ -n "$current" ] && awk -v a="${current%%-*}" -v b="$stable" 'BEGIN {
+        split(a,x,"[.]"); split(b,y,"[.]")
+        for (i=1;i<=3;i++) if (x[i]+0!=y[i]+0) exit (x[i]+0>y[i]+0 ? 0 : 1)
+        exit 1
+    }'; then
+        echo "Установлено: $current. Стабильная версия: $stable. Для возврата укажите --version $stable."
+        exit 0
+    fi
     if [ "$mode" = --check ]; then
         echo "Установлено: ${current:-нет}. Версия установщика: $version ($platform)."
         if [ "$current" = "$version" ]; then echo 'Обновление не требуется.'

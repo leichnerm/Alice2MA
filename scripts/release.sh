@@ -3,7 +3,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 tag=${1:?expected release/vX.Y.Z}
-echo "$tag" | grep -Eq '^release/v[0-9]+\.[0-9]+\.[0-9]+$'
+echo "$tag" | grep -Eq '^release/v[0-9]+\.[0-9]+\.[0-9]+(-rc(\.[1-9][0-9]*)?)?$'
 version=${tag#release/v}
 grep -Fxq "version = \"$version\"" plugin.toml
 grep -Fxq "version: $version" yam.yaml
@@ -21,9 +21,20 @@ for file do
 done
 (cd dist && sha256sum *.yampkg >SHA256SUMS)
 hash=$(sha256sum dist/SHA256SUMS)
-# Generate the exact installer to review and promote in a separate PR.
-sed -e "s/^    version=.*/    version=$version/" \
-    -e "/# release pins/a\\
-            $version) digest=${hash%% *};;" setup.sh >dist/setup.sh
+# Every installer knows the new digest. Only stable tags move the default.
+stable=$(sed -n 's/^    stable=//p' setup.sh)
+case "$version" in
+    *-rc*) target=$stable;;
+    *) target=$version;;
+esac
+echo "$target" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'
+awk -v v="$version" -v pin="${hash%% *}" -v target="$target" '
+    /^    stable=/ {print "    stable=" target; next}
+    $1==v ")" {next}
+    {print}
+    /# release pins/ {print "            " v ") digest=" pin ";;"}
+' setup.sh >dist/setup.sh
 sh -n dist/setup.sh
+grep -Fxq "    stable=$target" dist/setup.sh
 grep -Fq "$version) digest=${hash%% *};;" dist/setup.sh
+grep -Fq "$target) digest=" dist/setup.sh
