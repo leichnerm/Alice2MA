@@ -5,11 +5,12 @@ install_alice2ma() (
     umask 077
     mode=${1:-default}
     case "$mode" in default|--ask|--open|--check) ;; *) echo 'Используйте --ask, --open или --check' >&2; exit 1;; esac
-    version=0.4.1
+    version=0.5.0
     release() {
         tag=release/v$1
         case "$1" in
             # release pins
+            0.5.0) digest=a7b415113be29eca991f3a6a99dc2f923c0b795f4334281559f5af6d77139802;;
             0.4.1) digest=f163f68dbcb911ee2fa167357f8517271e3a235531d5a439623a38a3ee8f9935; tag=v0.4.1;;
             *) fail "Нет проверенного пакета $1 для отката. Обновление отменено.";;
         esac
