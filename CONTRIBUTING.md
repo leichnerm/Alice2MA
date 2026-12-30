@@ -40,11 +40,12 @@ CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go build -trimpath -o /tmp/bridge-ar
 **BusyBox recovery** проверяет синтаксис скриптов и запускает удаление в одноразовом контейнере с имитацией Luna, YAM и монтирования.
 
 ```sh
-for f in *.sh S96alice2ma tests/*.sh; do sh -n "$f" || break; done
+for f in *.sh S96alice2ma tests/*.sh scripts/*.sh; do sh -n "$f" || break; done
+sh tests/setup.sh
 sh tests/uninstall.sh
 ```
 
-Запускайте именно `tests/uninstall.sh`. Корневой `uninstall.sh` предназначен для удаления установленного сервиса на Станции.
+Запускайте тестовые скрипты из `tests/`. Проверка обновления имитирует сбой установки и запуска панели, затем проверяет восстановление предыдущей версии. Корневой `uninstall.sh` предназначен для удаления установленного сервиса на Станции.
 
 ## Где искать код и что проверять
 

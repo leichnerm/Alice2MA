@@ -4,9 +4,17 @@ install_alice2ma() (
     set -eu
     umask 077
     mode=${1:-default}
-    case "$mode" in default|--ask|--open) ;; *) echo 'Используйте --ask или --open' >&2; exit 1;; esac
+    case "$mode" in default|--ask|--open|--check) ;; *) echo 'Используйте --ask, --open или --check' >&2; exit 1;; esac
     version=0.4.1
-    base=https://github.com/leichnerm/Alice2MA/releases/download/v$version
+    release() {
+        tag=release/v$1
+        case "$1" in
+            # release pins
+            0.4.1) digest=f163f68dbcb911ee2fa167357f8517271e3a235531d5a439623a38a3ee8f9935; tag=v0.4.1;;
+            *) fail "Нет проверенного пакета $1 для отката. Обновление отменено.";;
+        esac
+        base=https://github.com/leichnerm/Alice2MA/releases/download/$tag
+    }
     yam=/data/yam/bin/yam-run
     plugins=/data/yam/share/luna/plugins
     name=alice2ma.bridge
@@ -29,28 +37,46 @@ install_alice2ma() (
     platform=$(echo "$list" | awk '$1=="yam/luna"{print $3}')
     case "$platform" in ''|*[!a-zA-Z0-9_-]*) fail 'Не определён профиль Luna.';; esac
     current=$(echo "$list" | awk '$1=="alice2ma/bridge"{print $2}')
+    if [ "$mode" = --check ]; then
+        echo "Установлено: ${current:-нет}. Версия установщика: $version ($platform)."
+        if [ "$current" = "$version" ]; then echo 'Обновление не требуется.'
+        elif [ -n "$current" ]; then release "$current"; echo "Доступно обновление до $version."
+        else echo 'Доступна установка.'; fi
+        exit 0
+    fi
     if [ "$current" = "$version" ] && [ -x "$hook" ] && [ -x "$bridge" ]; then
         "$bridge" setup-check "$data" alice2ma after
         echo "Alice2MA $version уже работает."
         exit 0
     fi
-    [ -z "$current" ] || fail "Уже установлен пакет $current. Автоматическая замена пакета с тем же именем не поддерживается."
-    [ ! -e "$hook.new" ] && [ ! -e "$hook" ] && [ ! -e "$data" ] || fail 'Найдены данные другой установки. Перезапись отменена.'
     old=
-    for manifest in "$plugins"/*/plugin.toml; do
-        [ -f "$manifest" ] || continue
-        grep -q '^name = "Alice2MA"$' "$manifest" || continue
-        [ -z "$old" ] || fail 'Найдено несколько установок.'
-        grep -Eq '^version = "0\.[23]\.[0-9]+"$' "$manifest" || fail 'Неизвестная версия плагина.'
-        folder=${manifest%/*}
-        old=${folder##*/}
-        case "$old" in ''|*[!a-z0-9.]*|.*|*..*) fail 'Неизвестный идентификатор.';; esac
-        legacy=$(echo "$old" | tr . -)
-        source=/data/$legacy
-        oldhook=$init/S96$legacy
-        [ -f "$source/password" ] && [ -f "$source/config.json" ] && [ -f "$oldhook" ] || fail 'Предыдущая установка неполна.'
-        [ ! -e "$init/.$legacy.disabled" ] || fail 'Обнаружена старая копия загрузчика.'
-    done
+    if [ -n "$current" ]; then
+        [ "$current" != "$version" ] || fail 'Текущая установка неполна.'
+        [ "$mode" = default ] || fail 'Для обновления запустите без аргументов. Доступ меняется в панели.'
+        release "$current"
+        [ -d "$data" ] && [ ! -L "$data" ] && [ -x "$bridge" ] && [ -x "$hook" ] &&
+            cmp "$hook" "$plugin/S96alice2ma" && grep -Fxq "version = \"$current\"" "$plugin/plugin.toml" ||
+            fail 'Проверьте целостность существующей установки.'
+        payload=/data/yam/pkgs/alice2ma/bridge/$current/share/luna/plugins/$name/bin/bridge
+        cmp "$bridge" "$payload" || fail 'Найдена локально изменённая копия bridge.'
+        "$bridge" setup-check "$data" alice2ma after
+    else
+        [ ! -e "$hook.new" ] && [ ! -e "$hook" ] && [ ! -e "$data" ] || fail 'Найдены данные другой установки. Перезапись отменена.'
+        for manifest in "$plugins"/*/plugin.toml; do
+            [ -f "$manifest" ] || continue
+            grep -q '^name = "Alice2MA"$' "$manifest" || continue
+            [ -z "$old" ] || fail 'Найдено несколько установок.'
+            grep -Eq '^version = "0\.[23]\.[0-9]+"$' "$manifest" || fail 'Неизвестная версия плагина.'
+            folder=${manifest%/*}
+            old=${folder##*/}
+            case "$old" in ''|*[!a-z0-9.]*|.*|*..*) fail 'Неизвестный идентификатор.';; esac
+            legacy=$(echo "$old" | tr . -)
+            source=/data/$legacy
+            oldhook=$init/S96$legacy
+            [ -f "$source/password" ] && [ -f "$source/config.json" ] && [ -f "$oldhook" ] || fail 'Предыдущая установка неполна.'
+            [ ! -e "$init/.$legacy.disabled" ] || fail 'Обнаружена старая копия загрузчика.'
+        done
+    fi
     if [ "$mode" = --ask ]; then
         login=alice2ma
         printf 'Логин панели: ' >/dev/tty
@@ -81,11 +107,54 @@ install_alice2ma() (
     close_root() {
         if [ "$writable" = 1 ]; then mount -o remount,ro / || return 1; writable=0; fi
     }
+    idle() {
+        [ ! -s /tmp/directiveSequencerState.proto ] || fail 'Скажите «Алиса, стоп» перед обновлением.'
+    }
+    start_panel() {
+        post rescan
+        started=1
+        post "$name/service/enable"
+        tries=0
+        until "$bridge" setup-check "$data" alice2ma "$phase" 2>"$tmp/check.log"; do
+            tries=$((tries+1))
+            if [ "$tries" -ge 12 ]; then cat "$tmp/check.log" >&2; fail 'Ошибка запуска панели.'; fi
+            sleep 1
+        done
+    }
+    rollback() {
+        if [ "$started" = 1 ]; then post "$name/service/disable" || return 1; fi
+        packages=$("$yam" list) || return 1
+        active=$(echo "$packages" | awk '$1=="alice2ma/bridge"{print $2}')
+        if [ "$active" != "$current" ]; then
+            "$yam" install -y "$backup/previous.yampkg" || return 1
+        fi
+        # Restore the actual binary, including local builds of the same version.
+        if ! cmp -s "$backup/bridge" "$payload"; then
+            cp "$backup/bridge" "$payload.restore" && chmod 755 "$payload.restore" &&
+                mv "$payload.restore" "$payload" || return 1
+        fi
+        if [ ! -e "$bridge" ]; then ln -s "$payload" "$bridge" || return 1; fi
+        for f in config.json access.json password; do
+            if [ -f "$backup/$f" ]; then cp -p "$backup/$f" "$data/$f" || return 1; fi
+        done
+        post rescan && post "$name/service/enable" || return 1
+        tries=0
+        until "$bridge" setup-check "$data" alice2ma "$phase"; do
+            tries=$((tries+1))
+            [ "$tries" -lt 12 ] || return 1
+            sleep 1
+        done
+        echo "Восстановлена версия $current."
+    }
     cleanup() {
         code=$?
         trap - EXIT INT TERM HUP
         set +e
-        if [ "$committed" = 0 ]; then
+        if [ "$committed" = 0 ] && [ -n "$current" ]; then
+            if [ "$stopped" = 1 ]; then
+                rollback || echo "Автоматический откат не завершён. Резервная копия: $backup" >&2
+            fi
+        elif [ "$committed" = 0 ]; then
             echo 'Установка не завершена. Отменяю изменения.' >&2
             if [ "$started" = 1 ]; then post "$name/service/disable"; fi
             if [ "$bound" = 1 ]; then umount "$cfg" || echo 'Проверьте монтирование Quasar.' >&2; fi
@@ -109,14 +178,48 @@ install_alice2ma() (
     trap 'exit 1' INT TERM HUP
     file=Alice2MA-$platform.yampkg
     echo "Alice2MA $version · $platform"
-    fetch SHA256SUMS
-    manifest_hash=$(sha256sum "$tmp/SHA256SUMS")
-    [ "${manifest_hash%% *}" = "f163f68dbcb911ee2fa167357f8517271e3a235531d5a439623a38a3ee8f9935" ] || fail 'Не совпала контрольная сумма списка пакетов.'
-    expected=$(awk -v file="$file" '$2==file{print $1}' "$tmp/SHA256SUMS")
-    [ "${#expected}" = 64 ] || fail 'Нет пакета для этого профиля.'
-    fetch "$file"
-    actual=$(sha256sum "$tmp/$file")
-    [ "${actual%% *}" = "$expected" ] || fail 'Контрольная сумма пакета не совпала.'
+    download() {
+        release "$1"
+        fetch SHA256SUMS
+        manifest_hash=$(sha256sum "$tmp/SHA256SUMS")
+        [ "${manifest_hash%% *}" = "$digest" ] || fail 'Не совпала контрольная сумма списка пакетов.'
+        expected=$(awk -v file="$file" '$2==file{print $1}' "$tmp/SHA256SUMS")
+        [ "${#expected}" = 64 ] || fail 'Нет пакета для этого профиля.'
+        fetch "$file"
+        actual=$(sha256sum "$tmp/$file")
+        [ "${actual%% *}" = "$expected" ] || fail 'Контрольная сумма пакета не совпала.'
+    }
+    if [ -n "$current" ]; then
+        idle
+        download "$current"
+        mv "$tmp/$file" "$tmp/previous.yampkg"
+    fi
+    download "$version"
+    if [ -n "$current" ]; then
+        idle
+        sleep 4
+        idle
+        backup=$(mktemp -d /data/alice2ma-backup.XXXXXX)
+        echo "Резервная копия: $backup"
+        mv "$tmp/previous.yampkg" "$backup/previous.yampkg"
+        cp "$bridge" "$backup/bridge"
+        cp "$hook" "$backup/S96alice2ma"
+        for f in config.json access.json password quiet.cfg; do
+            if [ -f "$data/$f" ]; then cp -p "$data/$f" "$backup/$f"; fi
+        done
+        phase=after
+        if [ "$cfg" -ef "$data/quiet.cfg" ]; then phase=live; fi
+        idle
+        stopped=1
+        post "$name/service/disable"
+        "$yam" install -y "$tmp/$file"
+        cmp "$hook" "$plugin/S96alice2ma" || fail 'Изменился загрузчик. Нужна отдельная миграция.'
+        grep -Fxq "version = \"$version\"" "$plugin/plugin.toml" || fail 'Версия пакета не совпала.'
+        start_panel
+        committed=1
+        echo "Alice2MA обновлён с $current до $version. Настройки и доступ сохранены."
+        exit 0
+    fi
     mkdir "$tmp/stock"
     mount -o bind /system/vendor/quasar "$tmp/stock"
     mounted=1
@@ -167,15 +270,7 @@ install_alice2ma() (
         bound=1
         phase=live
     fi
-    post rescan
-    started=1
-    post "$name/service/enable"
-    tries=0
-    until "$bridge" setup-check "$data" alice2ma "$phase" 2>"$tmp/check.log"; do
-        tries=$((tries+1))
-        if [ "$tries" -ge 12 ]; then cat "$tmp/check.log" >&2; fail 'Ошибка запуска панели.'; fi
-        sleep 1
-    done
+    start_panel
     committed=1
     echo "Alice2MA $version · http://<адрес-станции>:8077"
     case "$mode" in

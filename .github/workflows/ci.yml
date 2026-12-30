@@ -57,5 +57,6 @@ jobs:
         with:
           persist-credentials: false
       - run: |
-          for f in *.sh S96alice2ma tests/*.sh; do sh -n "$f"; done
+          for f in *.sh S96alice2ma tests/*.sh scripts/*.sh; do sh -n "$f"; done
+          sh tests/setup.sh
           sh tests/uninstall.sh
