@@ -100,7 +100,12 @@ func (m *MA) players() ([]Player, error) {
 	return p, e
 }
 
+type albumRef struct {
+	ID       string `json:"item_id"`
+	Provider string
+}
 type Track struct {
+	Album              albumRef
 	Name, Version, URI string
 	Duration           float64
 	Artists            []struct{ Name string }
@@ -131,10 +136,15 @@ func norm(s string) string {
 	return strings.Join(strings.FieldsFunc(strings.ReplaceAll(strings.ToLower(s), "ё", "е"), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsNumber(r) }), " ")
 }
 func best(t Track, items []Track, domain string) string {
+	uri, _ := matchTrack(t, items, domain)
+	return uri
+}
+func matchTrack(t Track, items []Track, domain string) (string, albumRef) {
+	var album albumRef
 	name := norm(t.Name + " " + t.Version)
 	artist := norm(t.artist())
 	if name == "" || artist == "" || t.Duration <= 0 {
-		return ""
+		return "", album
 	}
 	var uri string
 	gap := 4.0
@@ -144,6 +154,7 @@ func best(t Track, items []Track, domain string) string {
 			diff = -diff
 		}
 		if diff <= 3 && diff < gap && v.available(domain) && norm(v.Name+" "+v.Version) == name && norm(v.artist()) == artist && v.URI != "" {
+			album = v.Album
 			uri = v.URI
 			for _, mp := range v.Mappings {
 				if mp.Domain == domain && mp.Available && mp.Instance != "" && mp.ID != "" {
@@ -154,10 +165,14 @@ func best(t Track, items []Track, domain string) string {
 			gap = diff
 		}
 	}
-	return uri
+	return uri, album
 }
 
-type Selection struct{ Title, Artist, Source, URI, Domain string }
+type Selection struct {
+	Title, Artist, Source, URI, Domain string
+	original, target                   albumRef
+	album                              *albumQueue
+}
 
 func (c Config) resolve(id string, order []string) (Selection, error) {
 	var s Selection
@@ -187,6 +202,7 @@ func (m *MA) resolve(id string, order []string) (Selection, error) {
 	if e = m.call("music/item_by_uri", Args{"uri": original}, &t); e != nil {
 		return s, e
 	}
+	s.original = t.Album
 	s.Artist = t.artist()
 	s.Title = t.Name
 	for i, d := range order {
@@ -198,6 +214,7 @@ func (m *MA) resolve(id string, order []string) (Selection, error) {
 		s.Domain = d
 		if d == "yandex_music" {
 			if t.available(d) {
+				s.target = t.Album
 				s.URI = original
 				return s, nil
 			}
@@ -211,7 +228,7 @@ func (m *MA) resolve(id string, order []string) (Selection, error) {
 			}
 			return s, e
 		}
-		if s.URI = best(t, r.Tracks, d); s.URI != "" {
+		if s.URI, s.target = matchTrack(t, r.Tracks, d); s.URI != "" {
 			return s, nil
 		}
 	}
@@ -224,16 +241,18 @@ type Queue struct {
 	Elapsed float64 `json:"elapsed_time"`
 	Updated float64 `json:"elapsed_time_last_updated"`
 	Items   int
-	Index   int    `json:"current_index"`
-	Repeat  string `json:"repeat_mode"`
-	Current struct {
-		Duration float64
-		Item     Track `json:"media_item"`
-		Stream   struct {
-			Provider string
-			ID       string `json:"item_id"`
-		} `json:"streamdetails"`
-	} `json:"current_item"`
+	Index   int       `json:"current_index"`
+	Repeat  string    `json:"repeat_mode"`
+	Current queueItem `json:"current_item"`
+}
+type queueItem struct {
+	Key      string `json:"queue_item_id"`
+	Duration float64
+	Item     Track `json:"media_item"`
+	Stream   struct {
+		Provider string
+		ID       string `json:"item_id"`
+	} `json:"streamdetails"`
 }
 
 func (c Config) queue(group string) (Queue, error) {
