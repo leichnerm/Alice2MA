@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,14 +20,19 @@ type MA struct {
 }
 
 func (cfg Config) dial() (*MA, error) {
+	return cfg.dialContext(context.Background())
+}
+func (cfg Config) dialContext(ctx context.Context) (*MA, error) {
 	if cfg.token == "" {
 		return nil, errors.New("нет токена")
 	}
 	d := websocket.Dialer{HandshakeTimeout: 4 * time.Second}
-	c, _, e := d.Dial("ws"+strings.TrimPrefix(cfg.Server, "http")+"/ws", http.Header{})
+	c, _, e := d.DialContext(ctx, "ws"+strings.TrimPrefix(cfg.Server, "http")+"/ws", http.Header{})
 	if e != nil {
 		return nil, e
 	}
+	stop := context.AfterFunc(ctx, func() { c.Close() })
+	defer stop()
 	m := &MA{conn: c}
 	c.SetReadLimit(8 << 20)
 	e = m.call("auth", Args{"token": cfg.token}, nil)

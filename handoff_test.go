@@ -9,7 +9,7 @@ import (
 )
 
 func TestFinishBeforeSwitch(t *testing.T) {
-	for _, scenario := range []string{"finish", "stop", "stalled", "skip", "foreign", "voice", "stopAfter"} {
+	for _, scenario := range []string{"finish", "stop", "stalled", "skip", "foreign", "voice", "unknown", "stopAfter"} {
 		t.Run(scenario, func(t *testing.T) {
 			var lock sync.Mutex
 			var commands []string
@@ -43,11 +43,21 @@ func TestFinishBeforeSwitch(t *testing.T) {
 				i++
 				switch i {
 				case 2:
-					s.Track = "12"
-					if scenario == "voice" {
-						now := time.Now()
-						new(playbackMonitor).update(&s, observation{ID: "14", Mode: "playing"}, nil, now, now.Add(-time.Second))
+					now := time.Now()
+					m := new(playbackMonitor)
+					id := "12"
+					lastVoice := now.Add(-time.Second) // unrelated speech must not force a skip
+					if scenario == "voice" || scenario == "unknown" {
+						id = "14"
+						lastVoice = time.Time{}
 					}
+					obs := observation{ID: id, Mode: "playing"}
+					var events []musicEvent
+					if scenario != "unknown" {
+						events = []musicEvent{{kind: "start", id: id, automatic: scenario != "voice"}}
+					}
+					new(musicMonitor).observe(&s, obs, events, now)
+					m.update(&s, obs, nil, now, lastVoice)
 				case 3:
 					switch scenario {
 					case "finish":
@@ -79,7 +89,7 @@ func TestFinishBeforeSwitch(t *testing.T) {
 			})
 			want := []string{"next:ya://track/12"}
 			switch scenario {
-			case "voice":
+			case "voice", "unknown":
 				want = []string{"replace:ya://track/14"}
 			case "stop", "stopAfter":
 				want = append(want, "pause")
