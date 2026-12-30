@@ -1,0 +1,63 @@
+name: Release
+on:
+  pull_request:
+    branches: [main]
+    paths: ['.github/workflows/release.yml', 'scripts/release.sh', 'plugin.toml', 'yam.yaml', 'build.sh']
+  push:
+    tags: ['release/v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Require a version tag from main
+        if: github.event_name == 'push'
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^release/v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          git merge-base --is-ancestor HEAD origin/main
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version-file: go.mod
+      - name: Verify source
+        run: |
+          go vet ./...
+          go test -race -shuffle=on -timeout=3m ./...
+          sh tests/setup.sh
+          sh tests/uninstall.sh
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: nyakokitsu/yam
+          ref: caf835a4046d24810cc40d75fb823e4d4dd23de8
+          path: packaging/yam
+          persist-credentials: false
+          sparse-checkout: platforms
+      - name: Verify YAM 0.2.5 and build all profiles
+        run: |
+          curl -fsSL --retry 3 https://github.com/nyakokitsu/yam/releases/download/yam-v0.2.5/yam-publish-aarch64-unknown-linux-musl -o packaging/yam-publish
+          echo '902368a791228d601953e4d5407adad059aee8b4f5583fbcab98a7fad2956ec7  packaging/yam-publish' | sha256sum -c -
+          chmod +x packaging/yam-publish
+          tag="$GITHUB_REF_NAME"
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            tag="release/v$(awk '$1=="version:" {print $2}' yam.yaml)"
+          fi
+          sh scripts/release.sh "$tag"
+      - name: Publish packages and pinned installer
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Alice2MA ${GITHUB_REF_NAME#release/}" \
+            --generate-notes dist/*.yampkg dist/SHA256SUMS dist/setup.sh
