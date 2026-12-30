@@ -26,6 +26,7 @@ install_alice2ma() (
         tag=release/v$1
         case "$1" in
             # release pins
+            0.5.1-rc.1) digest=deb1820da29c46a759ef748a6c21ecada7a4ab54f2e5666788ee96e10ac8fa86;;
             0.5.1-rc) digest=61242d9d549047dca42bb5f8fb10296b621efe70463bc671d7eba7c654e4e8f9;;
             0.5.0) digest=a7b415113be29eca991f3a6a99dc2f923c0b795f4334281559f5af6d77139802;;
             0.4.1) digest=f163f68dbcb911ee2fa167357f8517271e3a235531d5a439623a38a3ee8f9935; tag=v0.4.1;;
